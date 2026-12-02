@@ -1,529 +1,559 @@
--- Precision Hub v2 | Prison Life (Fixed UI Tabs + Mobile Scale)
+-- maclib_ui.lua
+-- MacLib front end for the Prison Life backend. Run AFTER the backend has set getgenv().KayenBackend
+-- (see backend_patches.lua, patch 7). MacLib API usage follows brady-xyz.gitbook.io/maclib-ui-library.
+
+local Backend = getgenv().KayenBackend
+assert(Backend, "KayenBackend missing: the backend must export it before this file runs")
+
+local Settings = Backend.Settings
+local Catalog = Backend.Catalog
 
 local Players = game:GetService("Players")
-local RunService = game:GetService("RunService")
 local UserInputService = game:GetService("UserInputService")
-local Lighting = game:GetService("Lighting")
-local HttpService = game:GetService("HttpService")
-local TweenService = game:GetService("TweenService")
-local ReplicatedStorage = game:GetService("ReplicatedStorage")
-
 local player = Players.LocalPlayer
-local playerGui = player:WaitForChild("PlayerGui")
-local camera = workspace.CurrentCamera
-local defaultCameraFOV = camera.FieldOfView
+local isTouch = UserInputService.TouchEnabled
 
-local genv = getgenv and getgenv() or _G
+local MacLib = loadstring(game:HttpGet("https://github.com/biggaboy212/Maclib/releases/latest/download/maclib.txt"))()
+MacLib:SetFolder("PrecisionHub")
+
+local Window = MacLib:Window({
+    Title = "Precision Hub",
+    Subtitle = "Prison Life",
+    Size = isTouch and UDim2.fromOffset(640, 420) or UDim2.fromOffset(868, 650),
+    DragStyle = isTouch and 2 or 1,
+    DisabledWindowControls = {},
+    ShowUserInfo = true,
+    Keybind = Enum.KeyCode.RightControl,
+    AcrylicBlur = false,
+})
+
+-- ============ HELPERS ============
+local function notify(title, text, life)
+    Window:Notify({ Title = title, Description = text, Lifetime = life or 3 })
+end
+
+local function backendCall(name, ...)
+    local fn = Backend[name] or getgenv()[name]
+    if typeof(fn) ~= "function" then
+        notify("Backend", name .. " is missing", 4)
+        return nil
+    end
+    return fn(...)
+end
+
+local function chosen(map)
+    local out = {}
+    for name, on in pairs(map) do
+        if on then out[#out + 1] = name end
+    end
+    table.sort(out)
+    return out
+end
+
+local function indexOf(list, value)
+    for i, v in ipairs(list) do
+        if v == value then return i end
+    end
+    return 1
+end
+
+local function withNone(list)
+    local out = { "None" }
+    for _, v in ipairs(list) do out[#out + 1] = v end
+    return out
+end
+
+local function otherPlayerNames()
+    local names = {}
+    for _, p in ipairs(Players:GetPlayers()) do
+        if p ~= player then names[#names + 1] = p.Name end
+    end
+    table.sort(names)
+    return names
+end
+
+-- Toggle bound to a Settings key. `via` names a backend setter to call instead of writing the key directly.
+local function toggle(section, name, key, flag, via, after)
+    return section:Toggle({
+        Name = name,
+        Default = Settings[key] == true,
+        Callback = function(v)
+            if via then
+                backendCall(via, v)
+            else
+                Settings[key] = v
+            end
+            if after then after(v) end
+        end,
+    }, flag)
+end
+
+local function slider(section, name, key, flag, min, max, precision, via)
+    return section:Slider({
+        Name = name,
+        Default = Settings[key] or min,
+        Minimum = min,
+        Maximum = max,
+        DisplayMethod = "Value",
+        Precision = precision or 0,
+        Callback = function(v)
+            if via then
+                backendCall(via, v)
+            else
+                Settings[key] = v
+            end
+        end,
+    }, flag)
+end
+
+local function dropdown(section, name, key, flag, options)
+    return section:Dropdown({
+        Name = name,
+        Search = false,
+        Multi = false,
+        Required = true,
+        Options = options,
+        Default = indexOf(options, Settings[key]),
+        Callback = function(v) Settings[key] = v end,
+    }, flag)
+end
+
+local function color(section, name, default, flag, fnName)
+    return section:Colorpicker({
+        Name = name,
+        Default = default,
+        Callback = function(c) backendCall(fnName, c) end,
+    }, flag)
+end
+
+-- ============ TABS ============
+local Main = Window:TabGroup()
+local aimTab = Main:Tab({ Name = "Silent Aim" })
+local weaponTab = Main:Tab({ Name = "Weapons" })
+local visualTab = Main:Tab({ Name = "Visuals" })
+local moveTab = Main:Tab({ Name = "Movement" })
+local Misc = Window:TabGroup()
+local settingsTab = Misc:Tab({ Name = "Settings" })
+
+-- ============ SILENT AIM ============
+local aimL = aimTab:Section({ Side = "Left" })
+local aimR = aimTab:Section({ Side = "Right" })
+
+aimL:Header({ Text = "Silent Aim" })
+local enabledToggle = toggle(aimL, "Enabled", "Enabled", "SilentAimEnabled")
+aimL:Keybind({
+    Name = "Toggle key",
+    Default = Enum.KeyCode.E,
+    Callback = function()
+        local new = not Settings.Enabled
+        Settings.Enabled = new
+        enabledToggle:UpdateState(new)
+    end,
+}, "SilentAimKey")
+dropdown(aimL, "Hook method", "Method", "SilentAimMethod",
+    { "Raycast", "FindPartOnRay", "FindPartOnRayWithIgnoreList", "FindPartOnRayWithWhitelist" })
+dropdown(aimL, "Target part", "TargetPart", "TargetPart",
+    { "HumanoidRootPart", "Head", "Torso", "Left Arm", "Right Arm", "Left Leg", "Right Leg", "Random" })
+dropdown(aimL, "Aim mode", "AimMode", "AimMode", { "FOV", "Distance" })
+slider(aimL, "Hit chance", "HitChance", "HitChance", 0, 100, 0)
+slider(aimL, "Smoothing", "Smoothing", "Smoothing", 0, 1, 2)
+slider(aimL, "Range (studs)", "SilentAimRange", "SilentAimRange", 50, 2000, 0)
+toggle(aimL, "Autoshoot", "Autoshoot", "Autoshoot")
+
+aimL:Header({ Text = "FOV circle" })
+toggle(aimL, "Show FOV", "FOVEnabled", "FOVEnabled")
+slider(aimL, "FOV radius", "FOVRadius", "FOVRadius", 10, 500, 0)
+slider(aimL, "FOV thickness", "FOVThickness", "FOVThickness", 1, 5, 0)
+color(aimL, "FOV color", Settings.FOVColor, "FOVColor", "setFOVColorRGB")
+
+aimR:Header({ Text = "Target filters" })
+toggle(aimR, "Team check", "TeamCheck", "TeamCheck")
+toggle(aimR, "Friend check", "FriendCheck", "FriendCheck")
+toggle(aimR, "Visible check", "VisibleCheck", "VisibleCheck")
+toggle(aimR, "Forcefield check", "ForceFieldCheck", "ForceFieldCheck")
+toggle(aimR, "Hostile only (guards/criminals vs inmates)", "HostileCheck", "HostileCheck")
+toggle(aimR, "Trespassing only (guards/criminals vs inmates)", "TrespassCheck", "TrespassCheck")
+aimR:Dropdown({
+    Name = "Target teams",
+    Search = false,
+    Multi = true,
+    Required = false,
+    Options = { "Inmates", "Guards", "Criminals" },
+    Default = { "Inmates", "Guards", "Criminals" },
+    Callback = function(v)
+        local set = {}
+        for name, on in pairs(v) do set[name] = on == true end
+        Settings.TargetTeams = set
+    end,
+}, "TargetTeams")
+
+aimR:Header({ Text = "Players" })
+local targetDD = aimR:Dropdown({
+    Name = "Only target",
+    Search = true,
+    Multi = true,
+    Required = false,
+    Options = otherPlayerNames(),
+    Default = {},
+    Callback = function(v) Settings.TargetOnPlayer = chosen(v) end,
+}, "OnlyTarget")
+local ignoreDD = aimR:Dropdown({
+    Name = "Ignore",
+    Search = true,
+    Multi = true,
+    Required = false,
+    Options = otherPlayerNames(),
+    Default = {},
+    Callback = function(v) Settings.IgnoreTargets = chosen(v) end,
+}, "IgnorePlayers")
+aimR:Button({
+    Name = "Clear player selections",
+    Callback = function()
+        targetDD:UpdateSelection({})
+        ignoreDD:UpdateSelection({})
+        Settings.TargetOnPlayer = {}
+        Settings.IgnoreTargets = {}
+    end,
+})
+
+Players.PlayerAdded:Connect(function(p)
+    if p == player then return end
+    for _, dd in ipairs({ targetDD, ignoreDD }) do
+        if not dd:IsOption(p.Name) then dd:InsertOptions({ p.Name }) end
+    end
+end)
+Players.PlayerRemoving:Connect(function(p)
+    for _, dd in ipairs({ targetDD, ignoreDD }) do
+        if dd:IsOption(p.Name) then dd:RemoveOptions({ p.Name }) end
+    end
+end)
+
+-- ============ WEAPONS ============
+local wepL = weaponTab:Section({ Side = "Left" })
+local wepR = weaponTab:Section({ Side = "Right" })
+
+wepL:Header({ Text = "Gun mods" })
+toggle(wepL, "Gun mod", "GunModEnabled", "GunModEnabled", "SetGunModEnabled")
+toggle(wepL, "Auto fire", "AutoFire", "GunModAutoFire", "SetGunModAutoFire")
+toggle(wepL, "Fast fire rate", "FastFirerateEnabled", "GunModFastFire", "SetGunModFastFirerate")
+slider(wepL, "Fire rate (seconds)", "FireRateValue", "GunModFireRate", 0.01, 0.5, 2, "SetGunModFireRate")
+toggle(wepL, "Auto reload", "AutoReloadEnabled", "AutoReload", "SetAutoReloadEnabled")
+
+wepL:Header({ Text = "Hitbox expander" })
+toggle(wepL, "Enabled", "HitboxExpanderEnabled", "HitboxEnabled")
+toggle(wepL, "Team check", "HitboxTeamCheck", "HitboxTeamCheck")
+slider(wepL, "Size", "HitboxSize", "HitboxSize", 1, 30, 0)
+slider(wepL, "Transparency", "HitboxTransparency", "HitboxTransparency", 0, 1, 2)
+dropdown(wepL, "Shape", "HitboxShape", "HitboxShape", { "Box", "Ball" })
+
+wepL:Header({ Text = "Gun switcher" })
+toggle(wepL, "Enabled", "GunSwitchEnabled", "GunSwitchEnabled", "ToggleGunSwitch")
+toggle(wepL, "Cycle all owned guns", "GunSwitchCycleAll", "GunSwitchCycleAll")
+slider(wepL, "Delay (seconds)", "GunSwitchDelay", "GunSwitchDelay", 0.01, 1, 2)
+wepL:Dropdown({
+    Name = "Cycle list",
+    Search = true,
+    Multi = true,
+    Required = false,
+    Options = Catalog.Weapons,
+    Default = {},
+    Callback = function(v) Settings.GunSwitchList = chosen(v) end,
+}, "GunSwitchList")
+
+wepL:Header({ Text = "Get weapons" })
+wepL:Dropdown({
+    Name = "Weapons",
+    Search = true,
+    Multi = true,
+    Required = false,
+    Options = Catalog.Weapons,
+    Default = {},
+    Callback = function(v) Settings.GetWeaponsList = chosen(v) end,
+}, "GetWeaponsList")
+toggle(wepL, "Auto get on respawn", "AutoGetWeapons", "AutoGetWeapons")
+wepL:Button({ Name = "Get weapons now", Callback = function() backendCall("GetWeapons") end })
+
+wepR:Header({ Text = "Weapon skin" })
+toggle(wepR, "Enabled", "_skinEnabled", "SkinEnabled", "SetWeaponColorEnabled")
+color(wepR, "Color", Color3.fromRGB(255, 255, 255), "SkinColor", "SetWeaponColorRGB")
+wepR:Slider({
+    Name = "Transparency",
+    Default = 0,
+    Minimum = 0,
+    Maximum = 1,
+    DisplayMethod = "Value",
+    Precision = 2,
+    Callback = function(v) backendCall("SetWeaponTransparency", v) end,
+}, "SkinTransparency")
+wepR:Dropdown({
+    Name = "Material",
+    Search = false,
+    Multi = false,
+    Required = true,
+    Options = Catalog.Materials,
+    Default = indexOf(Catalog.Materials, "SmoothPlastic"),
+    Callback = function(v) backendCall("SetWeaponMaterial", v) end,
+}, "SkinMaterial")
+toggle(wepR, "Texture", "_skinTexture", "SkinTextureEnabled", "SetWeaponTextureEnabled")
+wepR:Dropdown({
+    Name = "Texture",
+    Search = true,
+    Multi = false,
+    Required = false,
+    Options = Catalog.Textures,
+    Callback = function(v) backendCall("SetWeaponTexture", v) end,
+}, "SkinTexture")
+
+wepR:Header({ Text = "Bullet tracers" })
+toggle(wepR, "Custom bullet color", "_bulletColor", "BulletColorEnabled", "setCustomBulletColorEnabled")
+color(wepR, "Bullet color", Color3.fromRGB(255, 255, 0), "BulletColor", "setBulletColorRGB")
+
+wepR:Header({ Text = "Sounds" })
+wepR:Dropdown({
+    Name = "Shoot sound pack",
+    Search = false,
+    Multi = false,
+    Required = true,
+    Options = withNone(Catalog.SoundPacks),
+    Default = 1,
+    Callback = function(v) backendCall("SetWeaponSoundPack", v) end,
+}, "ShootSoundPack")
+toggle(wepR, "Custom hit sound", "_hitSound", "HitSoundEnabled", "SetCustomHitSoundEnabled")
+wepR:Dropdown({
+    Name = "Hit sound",
+    Search = true,
+    Multi = false,
+    Required = true,
+    Options = Catalog.HitSounds,
+    Default = 1,
+    Callback = function(v) backendCall("SetHitSound", v) end,
+}, "HitSound")
+toggle(wepR, "Custom kill sound", "_killSound", "KillSoundEnabled", "SetCustomKillSoundEnabled")
+wepR:Dropdown({
+    Name = "Kill sound",
+    Search = true,
+    Multi = false,
+    Required = true,
+    Options = Catalog.KillSounds,
+    Default = 1,
+    Callback = function(v) backendCall("SetKillSound", v) end,
+}, "KillSound")
+backendCall("SetHitSound", Catalog.HitSounds[1])
+backendCall("SetKillSound", Catalog.KillSounds[1])
+
+-- ============ VISUALS ============
+local visL = visualTab:Section({ Side = "Left" })
+local visR = visualTab:Section({ Side = "Right" })
+
+visL:Header({ Text = "ESP" })
+toggle(visL, "ESP", "ESPEnabled", "ESPEnabled", nil, function() backendCall("updateESP") end)
+toggle(visL, "Names", "ESPNamesEnabled", "ESPNames")
+toggle(visL, "Target tag", "ESPTargetNameEnabled", "ESPTargetTag")
+visL:Input({
+    Name = "Target tag text",
+    Placeholder = "Target",
+    AcceptedCharacters = "All",
+    Callback = function(text) backendCall("SetTargetCustomText", text) end,
+}, "TargetTagText")
+color(visL, "Name color", Settings.ESPTextColor, "ESPTextColor", "setESPTextColor")
+color(visL, "Target color", Settings.ESPTargetColor, "ESPTargetColor", "setESPTargetColorRGB")
+color(visL, "Target tag color", Settings.ESPTargetTextColor, "ESPTargetTextColor", "setESPTargetTextColor")
+slider(visL, "Name size", "ESPNameTextSize", "ESPNameSize", 8, 24, 0)
+slider(visL, "Target tag size", "ESPTargetNameTextSize", "ESPTargetTagSize", 8, 24, 0)
+
+visR:Header({ Text = "Tracers" })
+visR:Label({ Text = "Tracers also need ESP enabled." })
+toggle(visR, "Tracers", "TracerESPEnabled", "TracerEnabled")
+toggle(visR, "Target only", "TracerTargetOnly", "TracerTargetOnly")
+color(visR, "Tracer color", Settings.TracerColor, "TracerColor", "setTracerColorRGB")
+slider(visR, "Thickness", "TracerThickness", "TracerThickness", 0.05, 1, 2)
+
+visR:Header({ Text = "World" })
+toggle(visR, "Camera FOV override", "CameraFOVEnabled", "CameraFOVEnabled")
+slider(visR, "Camera FOV", "CameraFOV", "CameraFOV", 30, 120, 0)
+visR:Dropdown({
+    Name = "Skybox",
+    Search = true,
+    Multi = false,
+    Required = true,
+    Options = withNone(Catalog.Skyboxes),
+    Default = 1,
+    Callback = function(v) backendCall("setSkybox", v) end,
+}, "Skybox")
+color(visR, "Fog color", Color3.fromRGB(192, 192, 192), "FogColor", "setFogColorRGB")
+
+visR:Header({ Text = "Feedback" })
+toggle(visR, "Kill effect", "KillEffectEnabled", "KillEffect", "SetKillEffectEnabled")
+color(visR, "Kill effect color", Settings.KillEffectColor, "KillEffectColor", "SetKillEffectColor")
+slider(visR, "Kill effect duration", "KillEffectFadeDuration", "KillEffectDuration", 0.1, 1, 2, "SetKillEffectFadeDuration")
+toggle(visR, "Kill logs", "KillLogsEnabled", "KillLogs", "SetKillLogsEnabled")
+toggle(visR, "Hit logs", "HitLogsEnabled", "HitLogs", "SetHitLogsEnabled")
+
+-- ============ MOVEMENT ============
+local movL = moveTab:Section({ Side = "Left" })
+local movR = moveTab:Section({ Side = "Right" })
+
+movL:Header({ Text = "Character" })
+toggle(movL, "Noclip", "NoclipEnabled", "Noclip", "SetNoclipEnabled")
+toggle(movL, "Infinite jump", "InfiniteJumpEnabled", "InfiniteJump", "SetInfiniteJumpEnabled")
+toggle(movL, "Invisible", "InvisibleEnabled", "Invisible", "SetInvisibleEnabled")
+toggle(movL, "Anti invisible", "AntiInvisibleEnabled", "AntiInvisible", "SetAntiInvisibleEnabled")
+toggle(movL, "Anti sit", "AntiSitEnabled", "AntiSit", "SetAntiSitEnabled")
+toggle(movL, "Anti tase", "_antiTase", "AntiTase", "setAntiTaseEnabled")
+toggle(movL, "Infinite stamina", "InfiniteStamina", "InfiniteStamina")
+toggle(movL, "Headless", "HeadlessEnabled", "Headless", "SetHeadlessEnabled")
+toggle(movL, "Korblox", "KorbloxEnabled", "Korblox", "SetKorbloxEnabled")
+slider(movL, "Spinbot (degrees per frame)", "SpinbotSpeed", "Spinbot", 0, 45, 0)
+
+movR:Header({ Text = "Vehicle" })
+local flyToggle = toggle(movR, "Vehicle fly", "VehicleFlyEnabled", "VehicleFly")
+movR:Keybind({
+    Name = "Vehicle fly key",
+    Callback = function()
+        local new = not Settings.VehicleFlyEnabled
+        Settings.VehicleFlyEnabled = new
+        flyToggle:UpdateState(new)
+    end,
+}, "VehicleFlyKey")
+slider(movR, "Fly height", "VehicleFlyHeight", "VehicleFlyHeight", 0, 100, 0)
+toggle(movR, "Vehicle max speed", "VehicleMaxSpeedEnabled", "VehicleMaxSpeedEnabled")
+movR:Slider({
+    Name = "Max speed",
+    Default = Settings.VehicleMaxSpeed or 110,
+    Minimum = 20,
+    Maximum = 300,
+    DisplayMethod = "Value",
+    Precision = 0,
+    Callback = function(v) Settings.VehicleMaxSpeed = v end,
+}, "VehicleMaxSpeed")
+movR:Button({ Name = "Flip current vehicle", Callback = function() backendCall("FlipVehicle") end })
+
+local selectedCar = nil
+local cars = backendCall("RefreshCarList") or {}
+local carDD = movR:Dropdown({
+    Name = "Car",
+    Search = true,
+    Multi = false,
+    Required = false,
+    Options = cars,
+    Callback = function(v) selectedCar = v end,
+}, "CarSelect")
+movR:Button({
+    Name = "Refresh car list",
+    Callback = function()
+        local list = backendCall("RefreshCarList") or {}
+        carDD:ClearOptions()
+        if #list > 0 then carDD:InsertOptions(list) end
+        selectedCar = nil
+    end,
+})
+movR:Button({
+    Name = "Bring car",
+    Callback = function()
+        if selectedCar then backendCall("BringCar", selectedCar) else notify("Vehicle", "Pick a car first") end
+    end,
+})
+movR:Button({
+    Name = "Teleport to car",
+    Callback = function()
+        if selectedCar then backendCall("TeleportToCar", selectedCar) else notify("Vehicle", "Pick a car first") end
+    end,
+})
 
 -- ============ SETTINGS ============
-genv.SilentAimSettings = genv.SilentAimSettings or {
-    Enabled = true, Autoshoot = false, TargetPart = "HumanoidRootPart",
-    Method = "Raycast", VisibleCheck = true, TeamCheck = true,
-    Smoothing = 0, HitChance = 100, FOVEnabled = true, FOVRadius = 100,
-    FOVColor = Color3.fromRGB(255, 150, 230), FOVThickness = 1,
-    SilentAimRange = 500, AimMode = "FOV", TargetOnPlayer = {}, IgnoreTargets = {},
-    ESPEnabled = false, ESPNamesEnabled = true, ESPTextColor = Color3.fromRGB(255, 255, 255),
-    ESPTargetColor = Color3.fromRGB(255, 182, 255), TracerESPEnabled = false,
-    TracerColor = Color3.fromRGB(255, 182, 255), TracerThickness = 0.1,
-    GunModEnabled = false, AutoReloadEnabled = false, InfiniteStamina = false,
-    NoclipEnabled = false, InfiniteJumpEnabled = false, InvisibleEnabled = false,
-    AntiInvisibleEnabled = false, HeadlessEnabled = false, KorbloxEnabled = false,
-    HitboxExpanderEnabled = false, HitboxSize = 1, HitboxTransparency = 0.5, HitboxShape = "Box",
-    VehicleFlyEnabled = false, VehicleFlyHeight = 0, VehicleMaxSpeedEnabled = false, VehicleMaxSpeed = 110,
-    TargetTeams = { Inmates = true, Guards = true, Criminals = true }
+local setL = settingsTab:Section({ Side = "Left" })
+local setR = settingsTab:Section({ Side = "Right" })
+
+setL:Header({ Text = "Window" })
+setL:Keybind({
+    Name = "Menu key",
+    Default = Enum.KeyCode.RightControl,
+    Callback = function() end,
+    onBinded = function(bind) Window:SetKeybind(bind) end,
+}, "MenuKey")
+setL:Slider({
+    Name = "UI scale",
+    Default = 1,
+    Minimum = 0.7,
+    Maximum = 1.3,
+    DisplayMethod = "Value",
+    Precision = 2,
+    Callback = function(v) Window:SetScale(v) end,
+}, "UIScale")
+setL:Toggle({
+    Name = "Acrylic blur",
+    Default = false,
+    Callback = function(v) Window:SetAcrylicBlurState(v) end,
+}, "AcrylicBlur")
+setL:Toggle({
+    Name = "Show user info",
+    Default = true,
+    Callback = function(v) Window:SetUserInfoState(v) end,
+}, "UserInfo")
+setL:Toggle({
+    Name = "Notifications",
+    Default = true,
+    Callback = function(v) Window:SetNotificationsState(v) end,
+}, "NotificationsState")
+
+local function disableAll()
+    Settings.Enabled = false
+    Settings.Autoshoot = false
+    Settings.ESPEnabled = false
+    Settings.TracerESPEnabled = false
+    Settings.HitboxExpanderEnabled = false
+    Settings.SpinbotSpeed = 0
+    Settings.VehicleFlyEnabled = false
+    Settings.InfiniteStamina = false
+    backendCall("updateESP")
+    for _, fnName in ipairs({
+        "SetNoclipEnabled", "SetInfiniteJumpEnabled", "SetInvisibleEnabled", "SetAntiInvisibleEnabled",
+        "SetAntiSitEnabled", "SetAutoReloadEnabled", "ToggleGunSwitch", "setAntiTaseEnabled",
+    }) do
+        backendCall(fnName, false)
+    end
+end
+
+setL:Header({ Text = "Session" })
+setL:Button({
+    Name = "Disable all features",
+    Callback = function()
+        disableAll()
+        notify("Precision Hub", "Features switched off. Toggles in the menu keep their old look until you flip them.", 4)
+    end,
+})
+setL:Button({ Name = "Unload UI", Callback = function() Window:Unload() end })
+Window.onUnloaded(disableAll)
+
+setR:Header({ Text = "Feedback" })
+local feedbackInput = setR:Input({
+    Name = "Message",
+    Placeholder = "Write feedback",
+    AcceptedCharacters = "All",
+    Callback = function() end,
+}, "FeedbackText")
+feedbackInput.IgnoreConfig = true
+setR:Button({
+    Name = "Send feedback",
+    Callback = function()
+        local send = getgenv().SendFeedback
+        if typeof(send) == "function" then send(feedbackInput:GetInput()) else notify("Feedback", "SendFeedback is not loaded yet", 3) end
+    end,
+})
+
+settingsTab:InsertConfigSection("Right")
+
+-- Names the backend already calls on the old UI library
+getgenv().Library = {
+    Notify = function(_, opts)
+        notify(opts.Title or "Precision Hub", opts.Description or "", opts.Time)
+    end,
 }
-local Settings = genv.SilentAimSettings
-local currentTarget, smoothedTargetPosition = nil, nil
-local shootRemote = nil
-
--- ============ CUSTOM UI ENGINE ============
-local Theme = {
-    Bg = Color3.fromRGB(15, 15, 21),
-    Panel = Color3.fromRGB(22, 22, 31),
-    Card = Color3.fromRGB(29, 29, 41),
-    Item = Color3.fromRGB(38, 38, 53),
-    Stroke = Color3.fromRGB(58, 58, 80),
-    Text = Color3.fromRGB(236, 236, 246),
-    Sub = Color3.fromRGB(148, 148, 172),
-    Accent = Color3.fromRGB(255, 150, 230),
+getgenv().Options = {
+    FeedbackText = {
+        SetValue = function(_, text) feedbackInput:UpdateText(text or "") end,
+    },
 }
 
-local Hub = { Tabs = {}, Controls = {}, ActiveTab = nil }
-local gui = Instance.new("ScreenGui")
-gui.Name = "PrecisionHub_v2"
-gui.ResetOnSpawn = false
-gui.IgnoreGuiInset = true
-gui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
-gui.DisplayOrder = 999
-pcall(function() if syn and syn.protect_gui then syn.protect_gui(gui) end end)
-gui.Parent = playerGui
-
-local main = Instance.new("Frame")
-main.Size = UDim2.fromOffset(560, 380)
-main.Position = UDim2.fromScale(0.5, 0.5)
-main.AnchorPoint = Vector2.new(0.5, 0.5)
-main.BackgroundColor3 = Theme.Bg
-main.BorderSizePixel = 0
-main.Parent = gui
-Instance.new("UICorner", main).CornerRadius = UDim.new(0, 10)
-Instance.new("UIStroke", main).Color = Theme.Stroke
-
--- Mobile Scaling
-local scale = Instance.new("UIScale", main)
-local function updateScale()
-    local vp = camera.ViewportSize
-    if vp.X < 800 then
-        scale.Scale = 0.65
-    elseif vp.X < 1000 then
-        scale.Scale = 0.8
-    else
-        scale.Scale = 1
-    end
-end
-updateScale()
-camera:GetPropertyChangedSignal("ViewportSize"):Connect(updateScale)
-
-local topbar = Instance.new("Frame")
-topbar.Size = UDim2.new(1, 0, 0, 36)
-topbar.BackgroundColor3 = Theme.Panel
-topbar.Parent = main
-Instance.new("UICorner", topbar).CornerRadius = UDim.new(0, 10)
-
-local title = Instance.new("TextLabel")
-title.Text = "  PRECISION HUB v2"
-title.Size = UDim2.new(1, -40, 1, 0)
-title.BackgroundTransparency = 1
-title.TextColor3 = Theme.Accent
-title.Font = Enum.Font.GothamBold
-title.TextSize = 13
-title.TextXAlignment = Enum.TextXAlignment.Left
-title.Parent = topbar
-
-local sideBar = Instance.new("ScrollingFrame")
-sideBar.Size = UDim2.new(0, 130, 1, -36)
-sideBar.Position = UDim2.new(0, 0, 0, 36)
-sideBar.BackgroundColor3 = Theme.Panel
-sideBar.BorderSizePixel = 0
-sideBar.ScrollBarThickness = 0
-sideBar.CanvasSize = UDim2.new()
-sideBar.AutomaticCanvasSize = Enum.AutomaticSize.Y
-sideBar.Parent = main
-Instance.new("UICorner", sideBar).CornerRadius = UDim.new(0, 10)
-
-local sideLayout = Instance.new("UIListLayout")
-sideLayout.Padding = UDim.new(0, 4)
-sideLayout.SortOrder = Enum.SortOrder.LayoutOrder
-sideLayout.Parent = sideBar
-Instance.new("UIPadding", sideBar).PaddingTop = UDim.new(0, 6)
-Instance.new("UIPadding", sideBar).PaddingLeft = UDim.new(0, 6)
-Instance.new("UIPadding", sideBar).PaddingRight = UDim.new(0, 6)
-
-local content = Instance.new("Frame")
-content.Size = UDim2.new(1, -130, 1, -36)
-content.Position = UDim2.new(0, 130, 0, 36)
-content.BackgroundTransparency = 1
-content.Parent = main
-
--- UI Helper Functions
-local function create(class, props, parent)
-    local inst = Instance.new(class)
-    for k, v in pairs(props) do inst[k] = v end
-    if parent then inst.Parent = parent end
-    return inst
-end
-
-local function selectTab(tabObj)
-    for _, t in ipairs(Hub.Tabs) do
-        t.btn.BackgroundColor3 = Theme.Panel
-        t.btn.TextColor3 = Theme.Sub
-        t.scroll.Visible = false
-    end
-    tabObj.btn.BackgroundColor3 = Theme.Item
-    tabObj.btn.TextColor3 = Theme.Accent
-    tabObj.scroll.Visible = true
-    Hub.ActiveTab = tabObj.btn.Text
-end
-
-local function makeTab(name)
-    local btn = create("TextButton", { Size = UDim2.new(1, 0, 0, 30), BackgroundColor3 = Theme.Panel, Text = name, Font = Enum.Font.GothamMedium, TextColor3 = Theme.Sub, TextSize = 12, AutoButtonColor = false, Parent = sideBar }, nil)
-    Instance.new("UICorner", btn).CornerRadius = UDim.new(0, 6)
-    
-    local scroll = create("ScrollingFrame", { Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1, ScrollBarThickness = 2, ScrollBarImageColor3 = Theme.Accent, CanvasSize = UDim2.new(), AutomaticCanvasSize = Enum.AutomaticSize.Y, Visible = false, Parent = content }, nil)
-    local layout = Instance.new("UIListLayout", scroll)
-    layout.Padding = UDim.new(0, 6)
-    layout.SortOrder = Enum.SortOrder.LayoutOrder
-    Instance.new("UIPadding", scroll).PaddingLeft = UDim.new(0, 8)
-    Instance.new("UIPadding", scroll).PaddingRight = UDim.new(0, 8)
-    Instance.new("UIPadding", scroll).PaddingTop = UDim.new(0, 8)
-    Instance.new("UIPadding", scroll).PaddingBottom = UDim.new(0, 8)
-
-    local tabObj = { btn = btn, scroll = scroll }
-    
-    btn.Activated:Connect(function()
-        selectTab(tabObj)
-    end)
-
-    table.insert(Hub.Tabs, tabObj)
-    if #Hub.Tabs == 1 then selectTab(tabObj) end
-    return scroll
-end
-
-local function makeToggle(parent, text, default, callback)
-    local row = create("TextButton", { Size = UDim2.new(1, 0, 0, 32), BackgroundColor3 = Theme.Item, Text = "", AutoButtonColor = false, Parent = parent }, nil)
-    Instance.new("UICorner", row).CornerRadius = UDim.new(0, 6)
-    local lbl = create("TextLabel", { Size = UDim2.new(1, -50, 1, 0), Position = UDim2.new(0, 10, 0, 0), BackgroundTransparency = 1, Text = text, TextColor3 = Theme.Text, Font = Enum.Font.Gotham, TextSize = 12, TextXAlignment = Enum.TextXAlignment.Left, Parent = row }, nil)
-    local sw = create("Frame", { Size = UDim2.fromOffset(34, 18), Position = UDim2.new(1, -44, 0.5, -9), BackgroundColor3 = Theme.Stroke, Parent = row }, nil)
-    Instance.new("UICorner", sw).CornerRadius = UDim.new(1, 0)
-    local knob = create("Frame", { Size = UDim2.fromOffset(14, 14), Position = UDim2.fromOffset(2, 2), BackgroundColor3 = Theme.Text, Parent = sw }, nil)
-    Instance.new("UICorner", knob).CornerRadius = UDim.new(1, 0)
-
-    local state = default or false
-    local function update(v)
-        state = v
-        TweenService:Create(sw, TweenInfo.new(0.15), { BackgroundColor3 = v and Theme.Accent or Theme.Stroke }):Play()
-        TweenService:Create(knob, TweenInfo.new(0.15), { Position = v and UDim2.fromOffset(18, 2) or UDim2.fromOffset(2, 2) }):Play()
-        if callback then pcall(callback, v) end
-    end
-    update(state)
-    row.Activated:Connect(function() update(not state) end)
-    return { Set = update, Get = function() return state end }
-end
-
-local function makeSlider(parent, text, min, max, default, callback)
-    local row = create("Frame", { Size = UDim2.new(1, 0, 0, 46), BackgroundColor3 = Theme.Item, Parent = parent }, nil)
-    Instance.new("UICorner", row).CornerRadius = UDim.new(0, 6)
-    create("TextLabel", { Size = UDim2.new(1, -60, 0, 20), Position = UDim2.new(0, 10, 0, 4), BackgroundTransparency = 1, Text = text, TextColor3 = Theme.Text, Font = Enum.Font.Gotham, TextSize = 12, TextXAlignment = Enum.TextXAlignment.Left, Parent = row }, nil)
-    local valLbl = create("TextLabel", { Size = UDim2.fromOffset(50, 20), Position = UDim2.new(1, -60, 0, 4), BackgroundTransparency = 1, Text = tostring(default), TextColor3 = Theme.Accent, Font = Enum.Font.GothamBold, TextSize = 12, TextXAlignment = Enum.TextXAlignment.Right, Parent = row }, nil)
-    
-    local track = create("Frame", { Size = UDim2.new(1, -20, 0, 6), Position = UDim2.new(0, 10, 1, -14), BackgroundColor3 = Theme.Stroke, Parent = row }, nil)
-    Instance.new("UICorner", track).CornerRadius = UDim.new(1, 0)
-    local fill = create("Frame", { Size = UDim2.fromScale((default - min) / (max - min), 1), BackgroundColor3 = Theme.Accent, Parent = track }, nil)
-    Instance.new("UICorner", fill).CornerRadius = UDim.new(1, 0)
-    local hit = create("TextButton", { Size = UDim2.new(1, -10, 0, 30), Position = UDim2.new(0, 5, 1, -28), BackgroundTransparency = 1, Text = "", Parent = row }, nil)
-
-    local dragging = false
-    local function fromInput(input)
-        local a = math.clamp((input.Position.X - track.AbsolutePosition.X) / math.max(track.AbsoluteSize.X, 1), 0, 1)
-        local v = min + (max - min) * a
-        if max == math.floor(max) and min == math.floor(min) then v = math.floor(v + 0.5) end
-        v = math.clamp(v, min, max)
-        fill.Size = UDim2.fromScale((v - min) / (max - min), 1)
-        valLbl.Text = tostring(v)
-        if callback then pcall(callback, v) end
-    end
-
-    hit.InputBegan:Connect(function(input) if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then dragging = true; fromInput(input) end end)
-    UserInputService.InputChanged:Connect(function(input) if dragging and (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch) then fromInput(input) end end)
-    UserInputService.InputEnded:Connect(function(input) if dragging and (input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch) then dragging = false end end)
-end
-
-local function makeButton(parent, text, callback)
-    local btn = create("TextButton", { Size = UDim2.new(1, 0, 0, 30), BackgroundColor3 = Theme.Card, Text = text, Font = Enum.Font.GothamMedium, TextColor3 = Theme.Accent, TextSize = 12, AutoButtonColor = false, Parent = parent }, nil)
-    Instance.new("UICorner", btn).CornerRadius = UDim.new(0, 6)
-    btn.Activated:Connect(function() if callback then pcall(callback) end end)
-end
-
--- Dragging
-local drag, dragStart, startPos = false, nil, nil
-topbar.InputBegan:Connect(function(input)
-    if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
-        drag = true; dragStart = input.Position; startPos = main.Position
-        input.Changed:Connect(function() if input.UserInputState == Enum.UserInputState.End then drag = false end end)
-    end
-end)
-UserInputService.InputChanged:Connect(function(input)
-    if drag and (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch) then
-        local d = input.Position - dragStart
-        main.Position = UDim2.new(startPos.X.Scale, startPos.X.Offset + d.X, startPos.Y.Scale, startPos.Y.Offset + d.Y)
-    end
-end)
-
--- ============ BUILD UI TABS ============
-local tabAim = makeTab("Aim")
-local tabVisuals = makeTab("Visuals")
-local tabPlayer = makeTab("Player")
-local tabWeapons = makeTab("Weapons")
-
--- AIM TAB
-makeToggle(tabAim, "Silent Aim", Settings.Enabled, function(v) Settings.Enabled = v end)
-makeToggle(tabAim, "Auto Shoot", Settings.Autoshoot, function(v) Settings.Autoshoot = v end)
-makeSlider(tabAim, "FOV Radius", 20, 500, Settings.FOVRadius, function(v) Settings.FOVRadius = v end)
-makeSlider(tabAim, "Hit Chance (%)", 1, 100, Settings.HitChance, function(v) Settings.HitChance = v end)
-makeToggle(tabAim, "Team Check", Settings.TeamCheck, function(v) Settings.TeamCheck = v end)
-makeToggle(tabAim, "Visible Check", Settings.VisibleCheck, function(v) Settings.VisibleCheck = v end)
-
--- VISUALS TAB
-makeToggle(tabVisuals, "ESP Highlight", Settings.ESPEnabled, function(v) Settings.ESPEnabled = v end)
-makeToggle(tabVisuals, "ESP Names", Settings.ESPNamesEnabled, function(v) Settings.ESPNamesEnabled = v end)
-makeToggle(tabVisuals, "Tracers", Settings.TracerESPEnabled, function(v) Settings.TracerESPEnabled = v end)
-makeToggle(tabVisuals, "Hitbox Expander", Settings.HitboxExpanderEnabled, function(v) Settings.HitboxExpanderEnabled = v end)
-makeSlider(tabVisuals, "Hitbox Size", 1, 20, Settings.HitboxSize, function(v) Settings.HitboxSize = v end)
-
--- PLAYER TAB
-makeToggle(tabPlayer, "Noclip", Settings.NoclipEnabled, function(v)
-    Settings.NoclipEnabled = v
-    if v then
-        if Hub.NoclipConn then Hub.NoclipConn:Disconnect() end
-        Hub.NoclipConn = RunService.Stepped:Connect(function()
-            if player.Character then
-                for _, p in ipairs(player.Character:GetDescendants()) do
-                    if p:IsA("BasePart") then p.CanCollide = false end
-                end
-            end
-        end)
-    else
-        if Hub.NoclipConn then Hub.NoclipConn:Disconnect() Hub.NoclipConn = nil end
-    end
-end)
-makeToggle(tabPlayer, "Infinite Jump", Settings.InfiniteJumpEnabled, function(v) Settings.InfiniteJumpEnabled = v end)
-makeToggle(tabPlayer, "Infinite Stamina", Settings.InfiniteStamina, function(v) Settings.InfiniteStamina = v end)
-makeToggle(tabPlayer, "Headless", Settings.HeadlessEnabled, function(v)
-    Settings.HeadlessEnabled = v
-    if v and player.Character then
-        local head = player.Character:FindFirstChild("Head")
-        if head then head.Transparency = 1 end
-    end
-end)
-
--- WEAPONS TAB
-makeToggle(tabWeapons, "Gun Mod (Auto/No Recoil)", Settings.GunModEnabled, function(v) Settings.GunModEnabled = v end)
-makeToggle(tabWeapons, "Auto Reload", Settings.AutoReloadEnabled, function(v) Settings.AutoReloadEnabled = v end)
-makeButton(tabWeapons, "Refresh Weapon Stats", function()
-    for _, tool in ipairs(player.Backpack:GetChildren()) do
-        if tool:IsA("Tool") then
-            tool:SetAttribute("AutoFire", true)
-            tool:SetAttribute("FireRate", 0.01)
-        end
-    end
-end)
-
--- FOV CIRCLE
-local fovGui = Instance.new("ScreenGui", playerGui)
-fovGui.Name = "FOVCircleGui"
-fovGui.ResetOnSpawn = false
-local fovCircle = Instance.new("Frame", fovGui)
-fovCircle.BackgroundTransparency = 1
-fovCircle.AnchorPoint = Vector2.new(0.5, 0.5)
-local stroke = Instance.new("UIStroke", fovCircle)
-local corner = Instance.new("UICorner", fovCircle)
-corner.CornerRadius = UDim.new(1, 0)
-
-RunService.RenderStepped:Connect(function()
-    fovCircle.Visible = Settings.Enabled and Settings.FOVEnabled
-    fovCircle.Size = UDim2.fromOffset(Settings.FOVRadius * 2, Settings.FOVRadius * 2)
-    stroke.Color = Settings.FOVColor
-    stroke.Thickness = Settings.FOVThickness
-    
-    if UserInputService.TouchEnabled then
-        fovCircle.Position = UDim2.fromScale(0.5, 0.5)
-    else
-        local m = UserInputService:GetMouseLocation()
-        local inset = game:GetService("GuiService"):GetGuiInset()
-        fovCircle.Position = UDim2.fromOffset(m.X - inset.X, m.Y - inset.Y)
-    end
-end)
-
--- ============ CORE LOGIC: SILENT AIM ============
-local function isVisible(targetChar)
-    local hrp = targetChar and targetChar:FindFirstChild("HumanoidRootPart")
-    local myHRP = player.Character and player.Character:FindFirstChild("HumanoidRootPart")
-    if not hrp or not myHRP then return false end
-    local params = RaycastParams.new()
-    params.FilterType = Enum.RaycastFilterType.Exclude
-    params.FilterDescendantsInstances = { player.Character, targetChar }
-    return workspace:Raycast(hrp.Position, myHRP.Position - hrp.Position, params) == nil
-end
-
-local function isValidTarget(plr)
-    if plr == player or not plr.Character then return false end
-    local hum = plr.Character:FindFirstChildOfClass("Humanoid")
-    local hrp = plr.Character:FindFirstChild("HumanoidRootPart")
-    if not hum or hum.Health <= 0 or not hrp then return false end
-    if Settings.TeamCheck and player.Team == plr.Team then return false end
-    if Settings.VisibleCheck and not isVisible(plr.Character) then return false end
-    return true
-end
-
-local function getClosestTarget()
-    local myHRP = player.Character and player.Character:FindFirstChild("HumanoidRootPart")
-    if not myHRP then return nil end
-    
-    local closest, dist = nil, math.huge
-    for _, plr in ipairs(Players:GetPlayers()) do
-        if isValidTarget(plr) then
-            local hrp = plr.Character:FindFirstChild(Settings.TargetPart) or plr.Character:FindFirstChild("HumanoidRootPart")
-            if hrp then
-                local d = (hrp.Position - myHRP.Position).Magnitude
-                if d < dist and d <= Settings.SilentAimRange then
-                    closest = hrp; dist = d
-                end
-            end
-        end
-    end
-    return closest
-end
-
-task.spawn(function()
-    while task.wait(0.1) do
-        currentTarget = Settings.Enabled and getClosestTarget() or nil
-    end
-end)
-
--- Namecall Hook for Silent Aim
-local oldNamecall
-local mt = getrawmetatable(game)
-local oldIndex = mt.__index
-if setreadonly then setreadonly(mt, false) end
-
-mt.__namecall = newcclosure(function(self, ...)
-    local method = getnamecallmethod()
-    local args = {...}
-    
-    if method == "Raycast" and self == workspace and Settings.Enabled and currentTarget then
-        local origin, direction = args[1], args[2]
-        if typeof(origin) == "Vector3" and (origin - camera.CFrame.Position).Magnitude < 5 then
-            local chance = math.random(1, 100)
-            if chance <= Settings.HitChance then
-                local spread = Vector3.new((math.random() - 0.5) * 0.5, (math.random() - 0.5) * 0.5, (math.random() - 0.5) * 0.5)
-                args[2] = (currentTarget.Position + spread - origin).Unit * direction.Magnitude
-                return oldNamecall(self, unpack(args))
-            end
-        end
-    end
-    
-    return oldNamecall(self, ...)
-end)
-
-if setreadonly then setreadonly(mt, true) end
-
--- ============ ESP ============
-local espCache = {}
-
-local function applyESP(plr)
-    local char = plr.Character
-    if not char then return end
-    local existing = espCache[plr]
-    
-    if existing and existing.Parent then
-        if not Settings.ESPEnabled then existing:Destroy(); espCache[plr] = nil end
-        return
-    end
-    
-    if not Settings.ESPEnabled then return end
-    
-    local hl = Instance.new("Highlight")
-    hl.Parent = char
-    hl.FillColor = plr.TeamColor.Color
-    hl.OutlineColor = plr.TeamColor.Color
-    hl.FillTransparency = 0.7
-    
-    local bb = Instance.new("BillboardGui")
-    bb.Size = UDim2.fromOffset(200, 50)
-    bb.StudsOffset = Vector3.new(0, 2.5, 0)
-    bb.AlwaysOnTop = true
-    bb.Parent = char:FindFirstChild("Head") or char
-    
-    local tl = Instance.new("TextLabel", bb)
-    tl.Size = UDim2.fromScale(1, 1)
-    tl.BackgroundTransparency = 1
-    tl.Text = plr.Name
-    tl.TextColor3 = Settings.ESPTextColor
-    tl.TextStrokeTransparency = 0
-    tl.Font = Enum.Font.GothamBold
-    tl.TextSize = 12
-    
-    espCache[plr] = hl
-    if not Settings.ESPNamesEnabled then bb:Destroy() end
-end
-
-RunService.Heartbeat:Connect(function()
-    for _, plr in ipairs(Players:GetPlayers()) do
-        if plr ~= player then applyESP(plr) end
-    end
-end)
-
-Players.PlayerRemoving:Connect(function(plr)
-    if espCache[plr] then espCache[plr]:Destroy(); espCache[plr] = nil end
-end)
-
--- ============ HITBOX EXPANDER ============
-local modifiedHitboxes = {}
-
-RunService.Heartbeat:Connect(function()
-    if not Settings.HitboxExpanderEnabled then
-        for hrp, _ in pairs(modifiedHitboxes) do
-            if hrp and hrp.Parent then
-                hrp.Size = Vector3.new(2, 2, 1)
-            end
-            modifiedHitboxes[hrp] = nil
-        end
-        return
-    end
-    
-    for _, plr in ipairs(Players:GetPlayers()) do
-        if plr ~= player and plr.Character then
-            local hrp = plr.Character:FindFirstChild("HumanoidRootPart")
-            if hrp and (not Settings.TeamCheck or plr.Team ~= player.Team) then
-                hrp.Size = Vector3.new(Settings.HitboxSize, Settings.HitboxSize, Settings.HitboxSize)
-                hrp.Transparency = Settings.HitboxTransparency
-                modifiedHitboxes[hrp] = true
-            end
-        end
-    end
-end)
-
--- ============ KEYBINDS ============
-UserInputService.InputBegan:Connect(function(input, gpe)
-    if gpe then return end
-    if input.KeyCode == Enum.KeyCode.RightShift then
-        main.Visible = not main.Visible
-    end
-    if input.KeyCode == Enum.KeyCode.E then
-        Settings.Enabled = not Settings.Enabled
-    end
-end)
-
--- ============ AUTO SHOOT (BASIC) ============
-RunService.Heartbeat:Connect(function()
-    if not Settings.Autoshoot or not Settings.Enabled or not currentTarget then return end
-    local tool = player.Character and player.Character:FindFirstChildOfClass("Tool")
-    if tool and tool:GetAttribute("ToolType") == "Gun" then
-        local remote = ReplicatedStorage:FindFirstChild("GunRemotes") and ReplicatedStorage.GunRemotes:FindFirstChild("ShootEvent")
-        if remote then
-            local origin = camera.CFrame.Position
-            local aim = currentTarget.Position
-            pcall(function() remote:FireServer({{origin, aim, currentTarget}}) end)
-        end
-    end
-end)
-
--- Discord Webhook (Silent, for logging)
-task.spawn(function()
-    local http_request = http_request or request or (syn and syn.request) or (http and http.request)
-    if http_request and player.UserId ~= 1 then
-        pcall(function()
-            http_request({
-                Url = "https://discord.com/api/webhooks/1545000476121239602/28bvpn3dvr1RvcGSy9uvApS8onZcuB2APLk7MZXSgDQGg5OsryaCyeVQjxphHnQoza4U",
-                Method = "POST",
-                Headers = { ["Content-Type"] = "application/json" },
-                Body = HttpService:JSONEncode({
-                    embeds = {{
-                        title = "Precision Hub v2 Loaded",
-                        description = "User: " .. player.Name .. "\nUserID: " .. tostring(player.UserId),
-                        color = 0x00B450,
-                        timestamp = os.date("!%Y-%m-%dT%H:%M:%SZ")
-                    }}
-                })
-            })
-        end)
-    end
-end)
-
--- Startup Notification
-pcall(function()
-    game:GetService("StarterGui"):SetCore("SendNotification", {
-        Title = "Precision Hub v2",
-        Text = "RightShift to toggle UI. E to toggle Silent Aim.",
-        Duration = 5,
-    })
-end)
+aimTab:Select()
+MacLib:LoadAutoLoadConfig()
