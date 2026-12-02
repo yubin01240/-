@@ -1,0 +1,1010 @@
+-- PrecisionHub_UI.lua
+-- Dependency-free UI for the Prison Life core script (no remote UI download, no external library).
+-- Run it AFTER the core script: it needs getgenv().SilentAimSettings and the core's Set* functions.
+-- Provides the Library:Notify(...) and Options.FeedbackText:SetValue(...) shims the core already calls.
+
+local S = getgenv().SilentAimSettings
+if type(S) ~= "table" then
+	error("PrecisionHub UI: core script not loaded (SilentAimSettings missing)")
+end
+
+local Players = game:GetService("Players")
+local UIS = game:GetService("UserInputService")
+local TweenService = game:GetService("TweenService")
+local HttpService = game:GetService("HttpService")
+local Lighting = game:GetService("Lighting")
+local LocalPlayer = Players.LocalPlayer
+
+if getgenv().PrecisionHubUI then
+	pcall(function() getgenv().PrecisionHubUI:Unload() end)
+end
+
+-- ============ THEME / LAYOUT ============
+local Theme = {
+	Bg = Color3.fromRGB(15, 15, 21),
+	Panel = Color3.fromRGB(22, 22, 31),
+	Card = Color3.fromRGB(29, 29, 41),
+	Item = Color3.fromRGB(38, 38, 53),
+	Stroke = Color3.fromRGB(58, 58, 80),
+	Text = Color3.fromRGB(236, 236, 246),
+	Sub = Color3.fromRGB(148, 148, 172),
+	Accent = Color3.fromRGB(255, 150, 230),
+}
+
+local cam = workspace.CurrentCamera
+local vp = cam and cam.ViewportSize or Vector2.new(1280, 720)
+local compact = UIS.TouchEnabled and not UIS.KeyboardEnabled
+local WIN_W = math.clamp(vp.X - 32, 300, compact and 520 or 660)
+local WIN_H = math.clamp(vp.Y - 48, 240, compact and 290 or 440)
+local SIDE_W = compact and 92 or 132
+local TOP_H = 34
+local TEXT_SIZE = compact and 12 or 13
+
+local Hub = { Controls = {}, alive = true }
+local connections = {}
+local syncList = {}
+
+local function connect(signal, fn)
+	local c = signal:Connect(fn)
+	connections[#connections + 1] = c
+	return c
+end
+
+local function safe(fn, ...)
+	if type(fn) ~= "function" then return end
+	local ok, err = pcall(fn, ...)
+	if not ok then warn("[PrecisionHub UI] " .. tostring(err)) end
+end
+
+local function G(name, ...)
+	local f = getgenv()[name]
+	if type(f) == "function" then
+		safe(f, ...)
+	else
+		warn("[PrecisionHub UI] core function missing: " .. name)
+	end
+end
+
+local function create(class, props, children)
+	local inst = Instance.new(class)
+	local parent
+	for k, v in pairs(props) do
+		if k == "Parent" then parent = v else inst[k] = v end
+	end
+	if children then
+		for _, c in ipairs(children) do c.Parent = inst end
+	end
+	if parent then inst.Parent = parent end
+	return inst
+end
+
+local function corner(r) return create("UICorner", { CornerRadius = UDim.new(0, r) }) end
+local function stroke(color, th)
+	return create("UIStroke", { Color = color, Thickness = th or 1, ApplyStrokeMode = Enum.ApplyStrokeMode.Border })
+end
+local function pad(n)
+	return create("UIPadding", {
+		PaddingLeft = UDim.new(0, n), PaddingRight = UDim.new(0, n),
+		PaddingTop = UDim.new(0, n), PaddingBottom = UDim.new(0, n),
+	})
+end
+local function vlist(padding)
+	return create("UIListLayout", { SortOrder = Enum.SortOrder.LayoutOrder, Padding = UDim.new(0, padding or 0) })
+end
+local function tween(inst, t, props)
+	TweenService:Create(inst, TweenInfo.new(t, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), props):Play()
+end
+local function text(parent, str, o)
+	o = o or {}
+	return create("TextLabel", {
+		BackgroundTransparency = 1,
+		Text = str or "",
+		Font = o.font or Enum.Font.Gotham,
+		TextSize = o.size or TEXT_SIZE,
+		TextColor3 = o.color or Theme.Text,
+		TextXAlignment = o.align or Enum.TextXAlignment.Left,
+		TextTruncate = Enum.TextTruncate.AtEnd,
+		Position = o.pos or UDim2.fromOffset(10, 0),
+		Size = o.sz or UDim2.new(1, -20, 1, 0),
+		Parent = parent,
+	})
+end
+
+local function isPress(input)
+	return input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch
+end
+local function isMove(input)
+	return input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch
+end
+
+-- ============ ROOT GUI ============
+local function pickParent()
+	local okH, hui = pcall(function() return gethui and gethui() end)
+	if okH and hui then return hui end
+	local okC, core = pcall(function() return game:GetService("CoreGui") end)
+	if okC and core then
+		local okT = pcall(function()
+			local f = Instance.new("Folder")
+			f.Parent = core
+			f:Destroy()
+		end)
+		if okT then return core end
+	end
+	return LocalPlayer:WaitForChild("PlayerGui")
+end
+
+local gui = create("ScreenGui", {
+	Name = "PrecisionHubUI", ResetOnSpawn = false, IgnoreGuiInset = true,
+	ZIndexBehavior = Enum.ZIndexBehavior.Sibling, DisplayOrder = 1000,
+})
+pcall(function() if syn and syn.protect_gui then syn.protect_gui(gui) end end)
+gui.Parent = pickParent()
+
+local main = create("Frame", {
+	Name = "Main", Size = UDim2.fromOffset(WIN_W, WIN_H), Position = UDim2.fromScale(0.5, 0.5),
+	AnchorPoint = Vector2.new(0.5, 0.5), BackgroundColor3 = Theme.Bg, BorderSizePixel = 0,
+	ClipsDescendants = true, Parent = gui,
+}, { corner(12), stroke(Theme.Stroke) })
+
+local topbar = create("Frame", {
+	Size = UDim2.new(1, 0, 0, TOP_H), BackgroundColor3 = Theme.Panel, BorderSizePixel = 0, Parent = main,
+})
+create("Frame", { -- accent dot
+	Size = UDim2.fromOffset(8, 8), Position = UDim2.fromOffset(12, 13), BackgroundColor3 = Theme.Accent,
+	BorderSizePixel = 0, Parent = topbar,
+}, { corner(4) })
+text(topbar, "Precision Hub  ·  Prison Life", { pos = UDim2.fromOffset(28, 0), sz = UDim2.new(1, -80, 1, 0), font = Enum.Font.GothamBold })
+local hideBtn = create("TextButton", {
+	Size = UDim2.fromOffset(28, 22), Position = UDim2.new(1, -36, 0.5, -11), BackgroundColor3 = Theme.Item,
+	AutoButtonColor = false, Text = "–", Font = Enum.Font.GothamBold, TextSize = 16, TextColor3 = Theme.Text,
+	Parent = topbar,
+}, { corner(6) })
+
+local sidebar = create("ScrollingFrame", {
+	Size = UDim2.new(0, SIDE_W, 1, -TOP_H), Position = UDim2.fromOffset(0, TOP_H), BackgroundColor3 = Theme.Panel,
+	BorderSizePixel = 0, ScrollBarThickness = 0, CanvasSize = UDim2.new(), AutomaticCanvasSize = Enum.AutomaticSize.Y,
+	Parent = main,
+}, { vlist(4), pad(6) })
+
+local content = create("Frame", {
+	Size = UDim2.new(1, -SIDE_W, 1, -TOP_H), Position = UDim2.fromOffset(SIDE_W, TOP_H),
+	BackgroundTransparency = 1, Parent = main,
+})
+
+local bubble = create("TextButton", {
+	Size = UDim2.fromOffset(42, 42), Position = UDim2.new(0, 12, 0.5, -21), BackgroundColor3 = Theme.Panel,
+	AutoButtonColor = false, Text = "PH", Font = Enum.Font.GothamBold, TextSize = 14, TextColor3 = Theme.Accent,
+	Visible = false, Parent = gui,
+}, { corner(21), stroke(Theme.Accent) })
+
+function Hub:SetVisible(v)
+	main.Visible = v
+	bubble.Visible = not v
+end
+function Hub:Toggle() self:SetVisible(not main.Visible) end
+hideBtn.Activated:Connect(function() Hub:SetVisible(false) end)
+bubble.Activated:Connect(function() Hub:SetVisible(true) end)
+
+-- dragging
+do
+	local dragging, dragStart, startPos = false, nil, nil
+	topbar.InputBegan:Connect(function(input)
+		if isPress(input) then
+			dragging, dragStart, startPos = true, input.Position, main.Position
+			input.Changed:Connect(function()
+				if input.UserInputState == Enum.UserInputState.End then dragging = false end
+			end)
+		end
+	end)
+	connect(UIS.InputChanged, function(input)
+		if dragging and isMove(input) then
+			local d = input.Position - dragStart
+			main.Position = UDim2.new(startPos.X.Scale, startPos.X.Offset + d.X, startPos.Y.Scale, startPos.Y.Offset + d.Y)
+		end
+	end)
+end
+
+-- ============ NOTIFICATIONS ============
+local notifHolder = create("Frame", {
+	Size = UDim2.new(0, 250, 1, -20), Position = UDim2.new(1, -260, 0, 10), BackgroundTransparency = 1, Parent = gui,
+}, { create("UIListLayout", {
+	SortOrder = Enum.SortOrder.LayoutOrder, Padding = UDim.new(0, 6), VerticalAlignment = Enum.VerticalAlignment.Bottom,
+}) })
+
+function Hub:Notify(o)
+	o = o or {}
+	local card = create("CanvasGroup", {
+		Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, BackgroundColor3 = Theme.Panel,
+		BorderSizePixel = 0, GroupTransparency = 1, Parent = notifHolder,
+	}, { corner(10), stroke(Theme.Accent), pad(10), vlist(2) })
+	create("TextLabel", {
+		Size = UDim2.new(1, 0, 0, 16), BackgroundTransparency = 1, Text = tostring(o.Title or "Notice"),
+		Font = Enum.Font.GothamBold, TextSize = 13, TextColor3 = Theme.Accent, TextXAlignment = Enum.TextXAlignment.Left,
+		LayoutOrder = 1, Parent = card,
+	})
+	create("TextLabel", {
+		Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, BackgroundTransparency = 1,
+		Text = tostring(o.Description or ""), Font = Enum.Font.Gotham, TextSize = 12, TextColor3 = Theme.Text,
+		TextXAlignment = Enum.TextXAlignment.Left, TextWrapped = true, LayoutOrder = 2, Parent = card,
+	})
+	tween(card, 0.2, { GroupTransparency = 0 })
+	task.delay(tonumber(o.Time) or 3, function()
+		if card.Parent then
+			tween(card, 0.25, { GroupTransparency = 1 })
+			task.wait(0.3)
+			card:Destroy()
+		end
+	end)
+end
+
+-- shims the core script already calls
+local feedbackCtl
+getgenv().Library = { Notify = function(_, o) Hub:Notify(o) end }
+getgenv().Options = { FeedbackText = { SetValue = function(_, v) if feedbackCtl then feedbackCtl:Set(v, true) end end } }
+
+-- ============ TABS / SECTIONS ============
+local Tab, Section = {}, {}
+Tab.__index, Section.__index = Tab, Section
+local tabs, activeTab = {}, nil
+
+local function selectTab(t)
+	activeTab = t
+	for _, other in ipairs(tabs) do
+		local on = other == t
+		other.scroll.Visible = on
+		tween(other.btn, 0.15, { BackgroundColor3 = on and Theme.Item or Theme.Panel })
+		other.btn.TextColor3 = on and Theme.Accent or Theme.Sub
+	end
+end
+
+function Hub:Tab(name)
+	local btn = create("TextButton", {
+		Size = UDim2.new(1, 0, 0, 30), BackgroundColor3 = Theme.Panel, AutoButtonColor = false, Text = name,
+		Font = Enum.Font.GothamMedium, TextSize = TEXT_SIZE, TextColor3 = Theme.Sub, LayoutOrder = #tabs + 1,
+		Parent = sidebar,
+	}, { corner(8) })
+	local scroll = create("ScrollingFrame", {
+		Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1, BorderSizePixel = 0, ScrollBarThickness = 3,
+		ScrollBarImageColor3 = Theme.Accent, CanvasSize = UDim2.new(), AutomaticCanvasSize = Enum.AutomaticSize.Y,
+		Visible = false, Parent = content,
+	}, { vlist(8), pad(8) })
+	local t = setmetatable({ btn = btn, scroll = scroll, n = 0 }, Tab)
+	tabs[#tabs + 1] = t
+	btn.Activated:Connect(function() selectTab(t) end)
+	if #tabs == 1 then selectTab(t) end
+	return t
+end
+
+function Tab:Section(title)
+	self.n += 1
+	local card = create("Frame", {
+		Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, BackgroundColor3 = Theme.Card,
+		BorderSizePixel = 0, LayoutOrder = self.n, Parent = self.scroll,
+	}, { corner(10), stroke(Theme.Stroke), vlist(4), pad(8) })
+	create("TextLabel", {
+		Size = UDim2.new(1, 0, 0, 18), BackgroundTransparency = 1, Text = string.upper(title), Font = Enum.Font.GothamBold,
+		TextSize = 11, TextColor3 = Theme.Accent, TextXAlignment = Enum.TextXAlignment.Left, LayoutOrder = 0, Parent = card,
+	})
+	return setmetatable({ card = card, tab = self, title = title, n = 0 }, Section)
+end
+
+local function newRow(sec, h, clickable)
+	sec.n += 1
+	local row = create(clickable and "TextButton" or "Frame", {
+		Size = UDim2.new(1, 0, 0, h), BackgroundColor3 = Theme.Item, BorderSizePixel = 0, LayoutOrder = sec.n,
+		Parent = sec.card,
+	}, { corner(8) })
+	if clickable then
+		row.AutoButtonColor = false
+		row.Text = ""
+	end
+	return row
+end
+
+local function register(sec, o, ctl)
+	ctl.flag = sec.title .. "/" .. tostring(o.text or "?")
+	if not o.noSave then Hub.Controls[ctl.flag] = ctl end
+end
+
+-- ---- Label ----
+function Section:Label(str)
+	self.n += 1
+	create("TextLabel", {
+		Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, BackgroundTransparency = 1, Text = str,
+		Font = Enum.Font.Gotham, TextSize = 12, TextColor3 = Theme.Sub, TextWrapped = true,
+		TextXAlignment = Enum.TextXAlignment.Left, LayoutOrder = self.n, Parent = self.card,
+	})
+end
+
+-- ---- Toggle ----
+function Section:Toggle(o)
+	local row = newRow(self, 34, true)
+	text(row, o.text, { sz = UDim2.new(1, -60, 1, 0) })
+	local sw = create("Frame", {
+		Size = UDim2.fromOffset(36, 18), Position = UDim2.new(1, -46, 0.5, -9), BackgroundColor3 = Theme.Stroke, Parent = row,
+	}, { corner(9) })
+	local knob = create("Frame", {
+		Size = UDim2.fromOffset(12, 12), Position = UDim2.fromOffset(3, 3), BackgroundColor3 = Theme.Text, Parent = sw,
+	}, { corner(6) })
+	local ctl = { kind = "bool", value = false }
+	function ctl:Set(v, silent)
+		v = v == true
+		self.value = v
+		tween(sw, 0.15, { BackgroundColor3 = v and Theme.Accent or Theme.Stroke })
+		tween(knob, 0.15, { Position = v and UDim2.fromOffset(21, 3) or UDim2.fromOffset(3, 3) })
+		if not silent then safe(o.callback, v) end
+	end
+	function ctl:Get() return self.value end
+	row.Activated:Connect(function() ctl:Set(not ctl.value) end)
+	ctl:Set(o.default == true, true)
+	if o.sync then syncList[#syncList + 1] = { ctl = ctl, fn = o.sync } end
+	register(self, o, ctl)
+	return ctl
+end
+
+-- ---- Slider ----
+function Section:Slider(o)
+	local min, max, step = o.min, o.max, o.step or 1
+	local dec, s = 0, step
+	while s < 0.999 and dec < 4 do s = s * 10; dec += 1 end
+	local fmt = "%." .. dec .. "f"
+	local row = newRow(self, 46)
+	text(row, o.text, { pos = UDim2.fromOffset(10, 4), sz = UDim2.new(1, -90, 0, 18) })
+	local val = text(row, "", {
+		pos = UDim2.new(1, -80, 0, 4), sz = UDim2.fromOffset(70, 18), align = Enum.TextXAlignment.Right, color = Theme.Accent,
+	})
+	local track = create("Frame", {
+		Size = UDim2.new(1, -20, 0, 6), Position = UDim2.new(0, 10, 1, -14), BackgroundColor3 = Theme.Stroke, Parent = row,
+	}, { corner(3) })
+	local fill = create("Frame", {
+		Size = UDim2.fromScale(0, 1), BackgroundColor3 = Theme.Accent, BorderSizePixel = 0, Parent = track,
+	}, { corner(3) })
+	local hit = create("TextButton", {
+		Size = UDim2.new(1, -10, 0, 28), Position = UDim2.new(0, 5, 1, -26), BackgroundTransparency = 1, Text = "", Parent = row,
+	})
+	local dragging, pending = false, false
+	local scroll = self.tab.scroll
+	local ctl = { kind = "number", value = min }
+	function ctl:Set(v, silent)
+		v = tonumber(v) or min
+		v = math.clamp(math.floor((v - min) / step + 0.5) * step + min, min, max)
+		v = tonumber(string.format(fmt, v)) or v
+		self.value = v
+		fill.Size = UDim2.fromScale(max > min and (v - min) / (max - min) or 0, 1)
+		val.Text = string.format(fmt, v) .. (o.suffix or "")
+		if not silent then
+			if o.onRelease and dragging then pending = true else safe(o.callback, v) end
+		end
+	end
+	function ctl:Get() return self.value end
+	local function fromInput(input)
+		local a = math.clamp((input.Position.X - track.AbsolutePosition.X) / math.max(track.AbsoluteSize.X, 1), 0, 1)
+		ctl:Set(min + (max - min) * a)
+	end
+	hit.InputBegan:Connect(function(input)
+		if isPress(input) then
+			dragging = true
+			scroll.ScrollingEnabled = false
+			fromInput(input)
+		end
+	end)
+	connect(UIS.InputChanged, function(input)
+		if dragging and isMove(input) then fromInput(input) end
+	end)
+	connect(UIS.InputEnded, function(input)
+		if dragging and isPress(input) then
+			dragging = false
+			scroll.ScrollingEnabled = true
+			if pending then pending = false; safe(o.callback, ctl.value) end
+		end
+	end)
+	ctl:Set(o.default or min, true)
+	register(self, o, ctl)
+	return ctl
+end
+
+-- ---- Dropdown (single or multi) ----
+function Section:Dropdown(o)
+	local multi = o.multi == true
+	self.n += 1
+	local wrap = create("Frame", {
+		Size = UDim2.new(1, 0, 0, 34), AutomaticSize = Enum.AutomaticSize.Y, BackgroundColor3 = Theme.Item,
+		BorderSizePixel = 0, ClipsDescendants = true, LayoutOrder = self.n, Parent = self.card,
+	}, { corner(8), vlist(0) })
+	local header = create("TextButton", {
+		Size = UDim2.new(1, 0, 0, 34), BackgroundTransparency = 1, Text = "", LayoutOrder = 1, Parent = wrap,
+	})
+	text(header, o.text, { sz = UDim2.new(0.5, -10, 1, 0) })
+	local valueLabel = text(header, "", {
+		pos = UDim2.new(0.5, 0, 0, 0), sz = UDim2.new(0.5, -30, 1, 0), align = Enum.TextXAlignment.Right, color = Theme.Accent,
+	})
+	local arrow = text(header, "v", {
+		pos = UDim2.new(1, -22, 0, 0), sz = UDim2.fromOffset(16, 34), align = Enum.TextXAlignment.Center, color = Theme.Sub,
+	})
+	local list = create("Frame", {
+		Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, BackgroundTransparency = 1, Visible = false,
+		LayoutOrder = 2, Parent = wrap,
+	}, { vlist(3), create("UIPadding", {
+		PaddingLeft = UDim.new(0, 6), PaddingRight = UDim.new(0, 6), PaddingBottom = UDim.new(0, 6),
+	}) })
+
+	local values = o.values or {}
+	local buttons = {}
+	local ctl = { kind = multi and "list" or "string", value = multi and {} or nil }
+
+	local function refreshVisual()
+		local label
+		if multi then
+			local n = #ctl.value
+			label = n == 0 and "None" or (n <= 2 and table.concat(ctl.value, ", ") or (n .. " selected"))
+		else
+			label = ctl.value ~= nil and tostring(ctl.value) or "None"
+		end
+		valueLabel.Text = label
+		for name, b in pairs(buttons) do
+			local on = multi and (table.find(ctl.value, name) ~= nil) or (ctl.value == name)
+			b.TextColor3 = on and Theme.Accent or Theme.Text
+			b.BackgroundColor3 = on and Theme.Stroke or Theme.Card
+		end
+	end
+
+	local function rebuild()
+		for _, b in pairs(buttons) do b:Destroy() end
+		buttons = {}
+		for i, name in ipairs(values) do
+			local b = create("TextButton", {
+				Size = UDim2.new(1, 0, 0, 26), BackgroundColor3 = Theme.Card, AutoButtonColor = false, Text = tostring(name),
+				Font = Enum.Font.Gotham, TextSize = TEXT_SIZE, TextColor3 = Theme.Text, LayoutOrder = i, Parent = list,
+			}, { corner(6) })
+			buttons[name] = b
+			b.Activated:Connect(function()
+				if multi then
+					local sel = table.clone(ctl.value)
+					local idx = table.find(sel, name)
+					if idx then table.remove(sel, idx) else table.insert(sel, name) end
+					ctl:Set(sel)
+				else
+					ctl:Set(name)
+					list.Visible = false
+					arrow.Text = "v"
+				end
+			end)
+		end
+		refreshVisual()
+	end
+
+	function ctl:Set(v, silent)
+		if multi then
+			local out = {}
+			if type(v) == "table" then for _, n in ipairs(v) do out[#out + 1] = n end end
+			self.value = out
+		else
+			self.value = v
+		end
+		refreshVisual()
+		if not silent then safe(o.callback, multi and table.clone(self.value) or self.value) end
+	end
+	function ctl:Get() return self.value end
+	function ctl:SetValues(newValues)
+		values = newValues or {}
+		rebuild()
+	end
+
+	header.Activated:Connect(function()
+		list.Visible = not list.Visible
+		arrow.Text = list.Visible and "^" or "v"
+		if list.Visible and o.getValues then
+			local ok, v = pcall(o.getValues)
+			if ok and type(v) == "table" then ctl:SetValues(v) end
+		end
+	end)
+
+	ctl:Set(o.default, true)
+	rebuild()
+	register(self, o, ctl)
+	return ctl
+end
+
+-- ---- Color (palette + hex) ----
+local PALETTE = {
+	"FFFFFF", "FF96E6", "FF4D6D", "FF9F1C", "FFE45E", "7CFF6B",
+	"2EC4B6", "4CC9F0", "4361EE", "9B5DE5", "B8B8C8", "000000",
+}
+
+function Section:Color(o)
+	self.n += 1
+	local wrap = create("Frame", {
+		Size = UDim2.new(1, 0, 0, 34), AutomaticSize = Enum.AutomaticSize.Y, BackgroundColor3 = Theme.Item,
+		BorderSizePixel = 0, ClipsDescendants = true, LayoutOrder = self.n, Parent = self.card,
+	}, { corner(8), vlist(0) })
+	local header = create("TextButton", {
+		Size = UDim2.new(1, 0, 0, 34), BackgroundTransparency = 1, Text = "", LayoutOrder = 1, Parent = wrap,
+	})
+	text(header, o.text, { sz = UDim2.new(1, -60, 1, 0) })
+	local swatch = create("Frame", {
+		Size = UDim2.fromOffset(30, 16), Position = UDim2.new(1, -40, 0.5, -8), BackgroundColor3 = o.default or Theme.Accent,
+		Parent = header,
+	}, { corner(5), stroke(Theme.Stroke) })
+	local panel = create("Frame", {
+		Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, BackgroundTransparency = 1, Visible = false,
+		LayoutOrder = 2, Parent = wrap,
+	}, { vlist(6), pad(8) })
+	local grid = create("Frame", {
+		Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, BackgroundTransparency = 1, LayoutOrder = 1,
+		Parent = panel,
+	}, { create("UIGridLayout", {
+		CellSize = UDim2.fromOffset(26, 26), CellPadding = UDim2.fromOffset(6, 6), SortOrder = Enum.SortOrder.LayoutOrder,
+	}) })
+	local hexBox = create("TextBox", {
+		Size = UDim2.new(1, 0, 0, 26), BackgroundColor3 = Theme.Card, Text = "", PlaceholderText = "#RRGGBB",
+		Font = Enum.Font.Gotham, TextSize = TEXT_SIZE, TextColor3 = Theme.Text, PlaceholderColor3 = Theme.Sub,
+		ClearTextOnFocus = false, LayoutOrder = 2, Parent = panel,
+	}, { corner(6) })
+
+	local ctl = { kind = "color", value = o.default or Theme.Accent }
+	function ctl:Set(v, silent)
+		if typeof(v) ~= "Color3" then return end
+		self.value = v
+		swatch.BackgroundColor3 = v
+		hexBox.Text = "#" .. v:ToHex()
+		if not silent then safe(o.callback, v) end
+	end
+	function ctl:Get() return self.value end
+
+	for i, hex in ipairs(PALETTE) do
+		local b = create("TextButton", {
+			BackgroundColor3 = Color3.fromHex(hex), Text = "", AutoButtonColor = false, LayoutOrder = i, Parent = grid,
+		}, { corner(6), stroke(Theme.Stroke) })
+		b.Activated:Connect(function() ctl:Set(Color3.fromHex(hex)) end)
+	end
+	hexBox.FocusLost:Connect(function()
+		local clean = hexBox.Text:gsub("[^%x]", "")
+		if #clean == 6 then
+			local ok, c = pcall(Color3.fromHex, clean)
+			if ok then ctl:Set(c) return end
+		end
+		hexBox.Text = "#" .. ctl.value:ToHex()
+	end)
+	header.Activated:Connect(function() panel.Visible = not panel.Visible end)
+
+	ctl:Set(o.default or Theme.Accent, true)
+	register(self, o, ctl)
+	return ctl
+end
+
+-- ---- Keybind ----
+function Section:Keybind(o)
+	local row = newRow(self, 34)
+	text(row, o.text, { sz = UDim2.new(1, -110, 1, 0) })
+	local btn = create("TextButton", {
+		Size = UDim2.fromOffset(90, 22), Position = UDim2.new(1, -100, 0.5, -11), BackgroundColor3 = Theme.Card,
+		AutoButtonColor = false, Text = "None", Font = Enum.Font.GothamMedium, TextSize = 12, TextColor3 = Theme.Accent,
+		Parent = row,
+	}, { corner(6) })
+	local listening = false
+	local ctl = { kind = "key", value = nil }
+	function ctl:Set(v, silent)
+		self.value = v
+		btn.Text = v and v.Name or "None"
+		if not silent then safe(o.callback, v) end
+	end
+	function ctl:Get() return self.value end
+	btn.Activated:Connect(function()
+		listening = true
+		btn.Text = "..."
+	end)
+	connect(UIS.InputBegan, function(input)
+		if listening and input.UserInputType == Enum.UserInputType.Keyboard then
+			listening = false
+			if input.KeyCode == Enum.KeyCode.Escape then ctl:Set(nil) else ctl:Set(input.KeyCode) end
+		end
+	end)
+	ctl:Set(o.default, true)
+	register(self, o, ctl)
+	return ctl
+end
+
+-- ---- Button ----
+function Section:Button(o)
+	local row = newRow(self, 32, true)
+	text(row, o.text, { align = Enum.TextXAlignment.Center, color = Theme.Accent, font = Enum.Font.GothamMedium })
+	row.Activated:Connect(function()
+		row.BackgroundColor3 = Theme.Stroke
+		tween(row, 0.25, { BackgroundColor3 = Theme.Item })
+		safe(o.callback)
+	end)
+end
+
+-- ---- Text input ----
+function Section:Input(o)
+	local row = newRow(self, 34)
+	text(row, o.text, { sz = UDim2.new(0.4, -10, 1, 0) })
+	local box = create("TextBox", {
+		Size = UDim2.new(0.6, -14, 0, 24), Position = UDim2.new(0.4, 4, 0.5, -12), BackgroundColor3 = Theme.Card, Text = "",
+		PlaceholderText = o.placeholder or "", Font = Enum.Font.Gotham, TextSize = TEXT_SIZE, TextColor3 = Theme.Text,
+		PlaceholderColor3 = Theme.Sub, ClearTextOnFocus = false, TextTruncate = Enum.TextTruncate.AtEnd, Parent = row,
+	}, { corner(6), create("UIPadding", { PaddingLeft = UDim.new(0, 6), PaddingRight = UDim.new(0, 6) }) })
+	local ctl = { kind = "string", value = "" }
+	function ctl:Set(v, silent)
+		self.value = tostring(v or "")
+		box.Text = self.value
+		if not silent then safe(o.callback, self.value) end
+	end
+	function ctl:Get() return self.value end
+	box.FocusLost:Connect(function()
+		ctl.value = box.Text
+		safe(o.callback, box.Text)
+	end)
+	ctl:Set(o.default or "", true)
+	register(self, o, ctl)
+	return ctl
+end
+
+-- ============ CONFIG (writefile) ============
+local FOLDER = "PrecisionHub"
+local function canFS()
+	return type(writefile) == "function" and type(readfile) == "function" and type(isfile) == "function"
+end
+local function cleanName(n)
+	local c = tostring(n or ""):gsub("[^%w_%-]", "")
+	return c ~= "" and c or "default"
+end
+local function ensureFolder()
+	if type(isfolder) == "function" and type(makefolder) == "function" and not isfolder(FOLDER) then
+		pcall(makefolder, FOLDER)
+	end
+end
+local function serialize(ctl)
+	local v = ctl:Get()
+	if ctl.kind == "color" then return { t = "color", v = v:ToHex() } end
+	if ctl.kind == "key" then return { t = "key", v = v and v.Name or false } end
+	return { t = "plain", v = v }
+end
+
+function Hub:SaveConfig(name)
+	if not canFS() then
+		self:Notify({ Title = "Config", Description = "This executor has no file access.", Time = 3 })
+		return
+	end
+	name = cleanName(name)
+	ensureFolder()
+	local data = {}
+	for flag, ctl in pairs(self.Controls) do data[flag] = serialize(ctl) end
+	local ok, err = pcall(function() writefile(FOLDER .. "/" .. name .. ".json", HttpService:JSONEncode(data)) end)
+	self:Notify({ Title = "Config", Description = ok and ("Saved '" .. name .. "'") or ("Save failed: " .. tostring(err)), Time = 3 })
+end
+
+function Hub:LoadConfig(name, quiet)
+	if not canFS() then return false end
+	name = cleanName(name)
+	local path = FOLDER .. "/" .. name .. ".json"
+	if not isfile(path) then
+		if not quiet then self:Notify({ Title = "Config", Description = "No config named '" .. name .. "'", Time = 3 }) end
+		return false
+	end
+	local ok, data = pcall(function() return HttpService:JSONDecode(readfile(path)) end)
+	if not ok or type(data) ~= "table" then
+		self:Notify({ Title = "Config", Description = "Config file is unreadable.", Time = 3 })
+		return false
+	end
+	for flag, entry in pairs(data) do
+		local ctl = self.Controls[flag]
+		if ctl and type(entry) == "table" then
+			local v = entry.v
+			if entry.t == "color" then
+				local okc, c = pcall(Color3.fromHex, tostring(v))
+				v = okc and c or nil
+			elseif entry.t == "key" then
+				local okk, k = pcall(function() return Enum.KeyCode[v] end)
+				v = (okk and v) and k or nil
+			end
+			if v ~= nil or entry.t == "key" then ctl:Set(v) end
+		end
+	end
+	if not quiet then self:Notify({ Title = "Config", Description = "Loaded '" .. name .. "'", Time = 3 }) end
+	return true
+end
+
+-- ============ HELPERS FOR THE PAGES ============
+local function playerNames()
+	local t = {}
+	for _, p in ipairs(Players:GetPlayers()) do
+		if p ~= LocalPlayer then t[#t + 1] = p.Name end
+	end
+	table.sort(t)
+	return t
+end
+
+local TARGET_PARTS = { "Head", "Torso", "HumanoidRootPart", "Left Arm", "Right Arm", "Left Leg", "Right Leg", "Random" }
+local RAY_METHODS = { "Raycast", "FindPartOnRay", "FindPartOnRayWithIgnoreList", "FindPartOnRayWithWhitelist" }
+local TEAMS = { "Inmates", "Guards", "Criminals" }
+local WEAPONS = { "M9", "Revolver", "MP5", "AK-47", "M4A1", "FAL", "Remington 870", "M700" }
+local SKYBOXES = {
+	"None", "Gray Skybox", "2knw & Donk666 Skybox", "Snow Skybox", "Cartoon Skybox", "Lince Skybox", "Red Skybox",
+	"Slam Skybox", "Green Eyeball Skybox", "Morioh Skybox", "Rainy Skybox", "Rusk1ddski Skybox",
+}
+local MATERIALS = { "SmoothPlastic", "ForceField", "DiamondPlate", "Metal", "Marble", "Neon" }
+local TEXTURES = {
+	"Matrix", "Blue Void", "Classic blue White", "Green and Black", "White", "Blue sky's with White Guns",
+	"Water Skin", "Aurora", "Epic White", "Pink White", "Blue Stars",
+}
+local SOUND_PACKS = { "None", "Silenced Shot", "Bubble Shot", "Laser Shot", "Dart Gun", "Energy Shot", "Neverlose" }
+local HIT_SOUNDS = {
+	"TF2 Hit", "Metal Bat Hit", "Neverlose", "Minecraft Hit 1", "Minecraft Hit 2", "MLG Hit", "Fahhh Hit",
+	"Xbox Live Notification", "Rust", "Fatality", "Skeet", "Pick", "Creepy Bell",
+}
+local KILL_SOUNDS = {
+	"Fahhh", "Epic Kill 1", "Epic Kill 2", "Laugh", "Cat Laughing Meme", "Goofy Laugh", "PVZ Laugh", "CoD Kaboom",
+	"You are a Idiot", "Creepy Bell", "Vine Boom", "RDR2 Low Honor", "Get Out", "Diahrrea Sound", "Goku Prowler",
+	"iPhone Ding", "Bark Fart", "Enrique", "Fatality 2",
+}
+
+local function setS(key) return function(v) S[key] = v end end
+local function coreFn(name) return function(v) G(name, v) end end
+
+-- ============ PAGE: AIM ============
+do
+	local tab = Hub:Tab("Aim")
+
+	local sec = tab:Section("Silent Aim")
+	sec:Toggle({ text = "Silent Aim", default = S.Enabled, callback = setS("Enabled"), sync = function() return S.Enabled end })
+	sec:Toggle({ text = "Auto Shoot", default = S.Autoshoot, callback = setS("Autoshoot") })
+	sec:Dropdown({ text = "Method", values = RAY_METHODS, default = S.Method, callback = setS("Method") })
+	sec:Dropdown({ text = "Aim Mode", values = { "FOV", "Distance" }, default = S.AimMode, callback = setS("AimMode") })
+	sec:Dropdown({ text = "Target Part", values = TARGET_PARTS, default = S.TargetPart, callback = setS("TargetPart") })
+	sec:Slider({ text = "Hit Chance", min = 0, max = 100, step = 1, suffix = "%", default = S.HitChance, callback = setS("HitChance") })
+	sec:Slider({ text = "Smoothing", min = 0, max = 1, step = 0.01, default = S.Smoothing, callback = setS("Smoothing") })
+	sec:Slider({ text = "Max Range", min = 50, max = 2000, step = 10, default = S.SilentAimRange, callback = setS("SilentAimRange") })
+
+	local fov = tab:Section("FOV Circle")
+	fov:Toggle({ text = "Show FOV", default = S.FOVEnabled, callback = setS("FOVEnabled") })
+	fov:Slider({ text = "Radius", min = 20, max = 500, step = 1, default = S.FOVRadius, callback = setS("FOVRadius") })
+	fov:Slider({ text = "Thickness", min = 1, max = 5, step = 0.5, default = S.FOVThickness, callback = setS("FOVThickness") })
+	fov:Color({ text = "Color", default = S.FOVColor, callback = coreFn("setFOVColorRGB") })
+
+	local chk = tab:Section("Target Filters")
+	chk:Toggle({ text = "Team Check", default = S.TeamCheck, callback = setS("TeamCheck") })
+	chk:Toggle({ text = "Visible Check", default = S.VisibleCheck, callback = setS("VisibleCheck") })
+	chk:Toggle({ text = "ForceField Check", default = S.ForceFieldCheck, callback = setS("ForceFieldCheck") })
+	chk:Toggle({ text = "Friend Check", default = S.FriendCheck, callback = setS("FriendCheck") })
+	chk:Toggle({ text = "Hostile Check", default = S.HostileCheck, callback = setS("HostileCheck") })
+	chk:Toggle({ text = "Trespass Check", default = S.TrespassCheck, callback = setS("TrespassCheck") })
+	local teamDefault = {}
+	for _, n in ipairs(TEAMS) do if S.TargetTeams and S.TargetTeams[n] then teamDefault[#teamDefault + 1] = n end end
+	chk:Dropdown({
+		text = "Target Teams", multi = true, values = TEAMS, default = teamDefault,
+		callback = function(sel)
+			S.TargetTeams = S.TargetTeams or {}
+			for _, n in ipairs(TEAMS) do S.TargetTeams[n] = table.find(sel, n) ~= nil end
+		end,
+	})
+
+	local lists = tab:Section("Player Lists")
+	lists:Dropdown({
+		text = "Only Target", multi = true, values = playerNames(), getValues = playerNames,
+		default = S.TargetOnPlayer, callback = setS("TargetOnPlayer"),
+	})
+	lists:Dropdown({
+		text = "Ignore", multi = true, values = playerNames(), getValues = playerNames,
+		default = S.IgnoreTargets, callback = setS("IgnoreTargets"),
+	})
+end
+
+-- ============ PAGE: VISUALS ============
+do
+	local tab = Hub:Tab("Visuals")
+
+	local esp = tab:Section("ESP")
+	esp:Toggle({
+		text = "ESP", default = S.ESPEnabled,
+		callback = function(v)
+			S.ESPEnabled = v
+			if not v then G("updateESP") end
+		end,
+	})
+	esp:Toggle({ text = "Names", default = S.ESPNamesEnabled, callback = setS("ESPNamesEnabled") })
+	esp:Toggle({ text = "Target Label", default = S.ESPTargetNameEnabled, callback = setS("ESPTargetNameEnabled") })
+	esp:Input({ text = "Target Text", default = S.TargetCustomText, callback = coreFn("SetTargetCustomText") })
+	esp:Slider({ text = "Name Size", min = 8, max = 24, step = 1, default = S.ESPNameTextSize, callback = setS("ESPNameTextSize") })
+	esp:Slider({ text = "Target Size", min = 8, max = 24, step = 1, default = S.ESPTargetNameTextSize, callback = setS("ESPTargetNameTextSize") })
+	esp:Color({ text = "Target Color", default = S.ESPTargetColor, callback = coreFn("setESPTargetColorRGB") })
+	esp:Color({ text = "Name Color", default = S.ESPTextColor, callback = coreFn("setESPTextColor") })
+	esp:Color({ text = "Target Label Color", default = S.ESPTargetTextColor, callback = coreFn("setESPTargetTextColor") })
+
+	local tr = tab:Section("Tracers")
+	tr:Toggle({ text = "Tracers", default = S.TracerESPEnabled, callback = setS("TracerESPEnabled") })
+	tr:Toggle({ text = "Target Only", default = S.TracerTargetOnly, callback = setS("TracerTargetOnly") })
+	tr:Slider({ text = "Thickness", min = 0.05, max = 1, step = 0.05, default = S.TracerThickness, callback = setS("TracerThickness") })
+	tr:Color({ text = "Target Color", default = S.TracerColor, callback = coreFn("setTracerColorRGB") })
+
+	local world = tab:Section("World & Camera")
+	world:Toggle({ text = "Camera FOV", default = S.CameraFOVEnabled, callback = setS("CameraFOVEnabled") })
+	world:Slider({ text = "FOV Value", min = 40, max = 120, step = 1, default = S.CameraFOV, callback = setS("CameraFOV") })
+	world:Dropdown({ text = "Skybox", values = SKYBOXES, default = "None", callback = coreFn("setSkybox") })
+	world:Color({ text = "Fog Color", default = Lighting.FogColor, callback = coreFn("setFogColorRGB") })
+
+	local fx = tab:Section("Effects")
+	fx:Toggle({ text = "Kill Flash", default = S.KillEffectEnabled, callback = coreFn("SetKillEffectEnabled") })
+	fx:Color({ text = "Flash Color", default = S.KillEffectColor, callback = coreFn("SetKillEffectColor") })
+	fx:Slider({ text = "Flash Duration", min = 0.1, max = 1, step = 0.05, suffix = "s", default = S.KillEffectFadeDuration, callback = coreFn("SetKillEffectFadeDuration") })
+	fx:Toggle({ text = "Custom Bullet Color", default = false, callback = coreFn("setCustomBulletColorEnabled") })
+	fx:Color({ text = "Bullet Color", default = Color3.fromRGB(255, 255, 0), callback = coreFn("setBulletColorRGB") })
+end
+
+-- ============ PAGE: WEAPONS ============
+do
+	local tab = Hub:Tab("Weapons")
+
+	local gm = tab:Section("Gun Mod")
+	gm:Toggle({ text = "Gun Mod", default = S.GunModEnabled, callback = coreFn("SetGunModEnabled") })
+	gm:Toggle({ text = "Auto Fire", default = S.AutoFire, callback = coreFn("SetGunModAutoFire") })
+	gm:Toggle({ text = "Fast Fire Rate", default = S.FastFirerateEnabled, callback = coreFn("SetGunModFastFirerate") })
+	gm:Slider({ text = "Fire Rate (s)", min = 0.01, max = 0.5, step = 0.01, default = S.FireRateValue, onRelease = true, callback = coreFn("SetGunModFireRate") })
+	gm:Toggle({ text = "Auto Reload", default = S.AutoReloadEnabled, callback = coreFn("SetAutoReloadEnabled") })
+
+	local hb = tab:Section("Hitbox Expander")
+	hb:Toggle({ text = "Expand Hitboxes", default = S.HitboxExpanderEnabled, callback = setS("HitboxExpanderEnabled") })
+	hb:Toggle({ text = "Team Check", default = S.HitboxTeamCheck, callback = setS("HitboxTeamCheck") })
+	hb:Slider({ text = "Size", min = 1, max = 30, step = 1, default = S.HitboxSize, callback = setS("HitboxSize") })
+	hb:Slider({ text = "Transparency", min = 0, max = 1, step = 0.05, default = S.HitboxTransparency, callback = setS("HitboxTransparency") })
+	hb:Dropdown({ text = "Shape", values = { "Box", "Ball" }, default = S.HitboxShape, callback = setS("HitboxShape") })
+
+	local gs = tab:Section("Gun Switcher")
+	gs:Toggle({ text = "Gun Switcher", default = S.GunSwitchEnabled, callback = coreFn("ToggleGunSwitch") })
+	gs:Toggle({ text = "Cycle All Owned", default = S.GunSwitchCycleAll, callback = setS("GunSwitchCycleAll") })
+	gs:Slider({ text = "Delay (s)", min = 0.01, max = 1, step = 0.01, default = S.GunSwitchDelay, callback = setS("GunSwitchDelay") })
+	gs:Dropdown({ text = "Weapons", multi = true, values = WEAPONS, default = S.GunSwitchList, callback = setS("GunSwitchList") })
+
+	local gw = tab:Section("Get Weapons")
+	gw:Dropdown({ text = "Weapons", multi = true, values = WEAPONS, default = S.GetWeaponsList, callback = setS("GetWeaponsList") })
+	gw:Button({ text = "Get Selected Now", callback = function() G("GetWeapons") end })
+	gw:Toggle({ text = "Auto Get On Respawn", default = S.AutoGetWeapons, callback = setS("AutoGetWeapons") })
+
+	local sk = tab:Section("Weapon Skin")
+	sk:Toggle({ text = "Custom Color", default = false, callback = coreFn("SetWeaponColorEnabled") })
+	sk:Color({ text = "Color", default = Color3.fromRGB(255, 255, 255), callback = coreFn("SetWeaponColorRGB") })
+	sk:Slider({ text = "Transparency", min = 0, max = 1, step = 0.05, default = 0, onRelease = true, callback = coreFn("SetWeaponTransparency") })
+	sk:Dropdown({ text = "Material", values = MATERIALS, default = "SmoothPlastic", callback = coreFn("SetWeaponMaterial") })
+	sk:Toggle({ text = "Custom Texture", default = false, callback = coreFn("SetWeaponTextureEnabled") })
+	sk:Dropdown({ text = "Texture", values = TEXTURES, callback = coreFn("SetWeaponTexture") })
+end
+
+-- ============ PAGE: PLAYER ============
+do
+	local tab = Hub:Tab("Player")
+	local mv = tab:Section("Movement")
+	mv:Toggle({ text = "Noclip", default = S.NoclipEnabled, callback = coreFn("SetNoclipEnabled") })
+	mv:Toggle({ text = "Infinite Jump", default = S.InfiniteJumpEnabled, callback = coreFn("SetInfiniteJumpEnabled") })
+	mv:Toggle({ text = "Infinite Stamina", default = S.InfiniteStamina, callback = setS("InfiniteStamina") })
+	mv:Toggle({ text = "Anti Sit", default = S.AntiSitEnabled, callback = coreFn("SetAntiSitEnabled") })
+	mv:Toggle({ text = "Anti Tase", default = false, callback = coreFn("setAntiTaseEnabled") })
+	mv:Slider({ text = "Spinbot Speed", min = 0, max = 40, step = 1, default = S.SpinbotSpeed or 0, callback = setS("SpinbotSpeed") })
+
+	local inv = tab:Section("Invisibility")
+	inv:Toggle({ text = "Invisible", default = S.InvisibleEnabled, callback = coreFn("SetInvisibleEnabled") })
+	inv:Toggle({ text = "Anti Invisible", default = S.AntiInvisibleEnabled, callback = coreFn("SetAntiInvisibleEnabled") })
+
+	local cos = tab:Section("Cosmetics")
+	cos:Toggle({ text = "Headless", default = S.HeadlessEnabled, callback = coreFn("SetHeadlessEnabled") })
+	cos:Toggle({ text = "Korblox", default = S.KorbloxEnabled, callback = coreFn("SetKorbloxEnabled") })
+end
+
+-- ============ PAGE: VEHICLE ============
+do
+	local tab = Hub:Tab("Vehicle")
+	local function carList()
+		local f = getgenv().RefreshCarList
+		if type(f) == "function" then
+			local ok, list = pcall(f)
+			if ok and type(list) == "table" then return list end
+		end
+		return {}
+	end
+
+	local cars = tab:Section("Cars")
+	local carDD = cars:Dropdown({ text = "Free Cars", values = carList(), getValues = carList, noSave = true })
+	cars:Button({ text = "Bring Car To Me", callback = function() if carDD:Get() then G("BringCar", carDD:Get()) end end })
+	cars:Button({ text = "Teleport To Car", callback = function() if carDD:Get() then G("TeleportToCar", carDD:Get()) end end })
+	cars:Button({ text = "Flip Current Vehicle", callback = function() G("FlipVehicle") end })
+
+	local fly = tab:Section("Vehicle Fly")
+	fly:Toggle({
+		text = "Vehicle Fly", default = S.VehicleFlyEnabled, callback = setS("VehicleFlyEnabled"),
+		sync = function() return S.VehicleFlyEnabled == true end,
+	})
+	fly:Slider({ text = "Height", min = 0, max = 250, step = 1, default = S.VehicleFlyHeight or 0, callback = setS("VehicleFlyHeight") })
+	fly:Keybind({ text = "Fly Key", default = S.VehicleFlyKeyCode, callback = setS("VehicleFlyKeyCode") })
+
+	local sp = tab:Section("Speed")
+	sp:Toggle({ text = "Max Speed Override", default = S.VehicleMaxSpeedEnabled, callback = setS("VehicleMaxSpeedEnabled") })
+	sp:Slider({ text = "Max Speed", min = 20, max = 300, step = 1, default = S.VehicleMaxSpeed or 110, callback = setS("VehicleMaxSpeed") })
+end
+
+-- ============ PAGE: AUDIO & LOGS ============
+do
+	local tab = Hub:Tab("Audio")
+	local pack = tab:Section("Weapon Sounds")
+	pack:Dropdown({ text = "Sound Pack", values = SOUND_PACKS, default = "None", callback = coreFn("SetWeaponSoundPack") })
+
+	local hit = tab:Section("Hit Sound")
+	hit:Toggle({ text = "Custom Hit Sound", default = false, callback = coreFn("SetCustomHitSoundEnabled") })
+	hit:Dropdown({ text = "Sound", values = HIT_SOUNDS, callback = coreFn("SetHitSound") })
+
+	local kill = tab:Section("Kill Sound")
+	kill:Toggle({ text = "Custom Kill Sound", default = false, callback = coreFn("SetCustomKillSoundEnabled") })
+	kill:Dropdown({ text = "Sound", values = KILL_SOUNDS, callback = coreFn("SetKillSound") })
+
+	local logs = tab:Section("Logs")
+	logs:Toggle({ text = "Hit Logs", default = S.HitLogsEnabled, callback = coreFn("SetHitLogsEnabled") })
+	logs:Toggle({ text = "Kill Logs", default = S.KillLogsEnabled, callback = coreFn("SetKillLogsEnabled") })
+end
+
+-- ============ PAGE: SETTINGS ============
+do
+	local tab = Hub:Tab("Settings")
+	local menuKey = Enum.KeyCode.RightShift
+
+	local ui = tab:Section("Interface")
+	ui:Keybind({ text = "Menu Key", default = menuKey, callback = function(k) menuKey = k end })
+	ui:Button({ text = "Unload UI", callback = function() Hub:Unload() end })
+
+	local cfg = tab:Section("Configs")
+	local nameBox = cfg:Input({ text = "Config Name", default = "default", noSave = true })
+	cfg:Button({ text = "Save", callback = function() Hub:SaveConfig(nameBox:Get()) end })
+	cfg:Button({ text = "Load", callback = function() Hub:LoadConfig(nameBox:Get()) end })
+	cfg:Button({
+		text = "Autoload This Config On Start",
+		callback = function()
+			if not canFS() then return end
+			ensureFolder()
+			pcall(writefile, FOLDER .. "/_autoload.txt", cleanName(nameBox:Get()))
+			Hub:Notify({ Title = "Config", Description = "Autoload set.", Time = 2 })
+		end,
+	})
+	cfg:Button({
+		text = "Clear Autoload",
+		callback = function()
+			if canFS() and isfile(FOLDER .. "/_autoload.txt") and type(delfile) == "function" then
+				pcall(delfile, FOLDER .. "/_autoload.txt")
+			end
+			Hub:Notify({ Title = "Config", Description = "Autoload cleared.", Time = 2 })
+		end,
+	})
+
+	local fb = tab:Section("Feedback")
+	feedbackCtl = fb:Input({ text = "Message", placeholder = "Write feedback...", noSave = true })
+	fb:Button({ text = "Send Feedback", callback = function() G("SendFeedback", feedbackCtl:Get()) end })
+
+	connect(UIS.InputBegan, function(input, gpe)
+		if gpe or UIS:GetFocusedTextBox() then return end
+		if menuKey and input.KeyCode == menuKey then Hub:Toggle() end
+	end)
+end
+
+-- ============ LIFECYCLE ============
+task.spawn(function() -- keep switches in step with keybind-driven core state
+	while Hub.alive do
+		task.wait(0.25)
+		for _, e in ipairs(syncList) do
+			local ok, v = pcall(e.fn)
+			if ok and (v == true) ~= e.ctl.value then e.ctl:Set(v == true, true) end
+		end
+	end
+end)
+
+function Hub:Unload()
+	self.alive = false
+	for _, c in ipairs(connections) do pcall(function() c:Disconnect() end) end
+	table.clear(connections)
+	gui:Destroy()
+	if getgenv().PrecisionHubUI == self then getgenv().PrecisionHubUI = nil end
+end
+
+getgenv().PrecisionHubUI = Hub
+
+if canFS() and isfile(FOLDER .. "/_autoload.txt") then
+	local okA, auto = pcall(readfile, FOLDER .. "/_autoload.txt")
+	if okA then Hub:LoadConfig(auto, true) end
+end
+
+Hub:Notify({ Title = "Precision Hub", Description = compact and "Tap PH bubble to hide/show." or "RightShift hides / shows the menu.", Time = 4 })
