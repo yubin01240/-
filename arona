@@ -3212,7 +3212,7 @@ local function buildUI(MacLib)
     local Window = MacLib:Window({
         Title = UI_TITLE,
         Subtitle = UI_SUBTITLE,
-        Size = UDim2.fromOffset(868, 650),
+        Size = UDim2.fromOffset(468, 350),
         DragStyle = UserInputService.TouchEnabled and 2 or 1,
         DisabledWindowControls = {},
         ShowUserInfo = true,
