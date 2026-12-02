@@ -1,9 +1,10 @@
--- PrecisionHub_UI.lua
--- Dependency-free UI for the Prison Life core script (no remote UI download, no external library).
--- Run it AFTER the core script: it needs getgenv().SilentAimSettings and the core's Set* functions.
--- Provides the Library:Notify(...) and Options.FeedbackText:SetValue(...) shims the core already calls.
+-- PrecisionHub_UI.lua (fixed)
+-- Run AFTER the core script.
 
-local S = getgenv().SilentAimSettings
+local function getGenv() return (getgenv and getgenv()) or _G end
+local genv = getGenv()
+
+local S = genv.SilentAimSettings
 if type(S) ~= "table" then
 	error("PrecisionHub UI: core script not loaded (SilentAimSettings missing)")
 end
@@ -15,11 +16,26 @@ local HttpService = game:GetService("HttpService")
 local Lighting = game:GetService("Lighting")
 local LocalPlayer = Players.LocalPlayer
 
-if getgenv().PrecisionHubUI then
-	pcall(function() getgenv().PrecisionHubUI:Unload() end)
+local function safeTaskSpawn(fn) if task and task.spawn then task.spawn(fn) else spawn(fn) end end
+local function safeTaskWait(t) if task and task.wait then task.wait(t) else wait(t) end end
+local function safeTaskDelay(t, fn) if task and task.delay then task.delay(t, fn) else delay(t, fn) end end
+local function safeTableClone(t)
+	if table.clone then return table.clone(t) end
+	local n = {}
+	for k, v in pairs(t) do n[k] = v end
+	return n
+end
+local function hasCanvasGroup()
+	local ok = pcall(function() Instance.new("CanvasGroup") end)
+	return ok
+end
+local CANVAS = hasCanvasGroup()
+
+if genv.PrecisionHubUI then
+	pcall(function() genv.PrecisionHubUI:Unload() end)
 end
 
--- ============ THEME / LAYOUT ============
+-- ============ THEME ============
 local Theme = {
 	Bg = Color3.fromRGB(15, 15, 21),
 	Panel = Color3.fromRGB(22, 22, 31),
@@ -57,11 +73,11 @@ local function safe(fn, ...)
 end
 
 local function G(name, ...)
-	local f = getgenv()[name]
+	local f = genv[name]
 	if type(f) == "function" then
 		safe(f, ...)
 	else
-		warn("[PrecisionHub UI] core function missing: " .. name)
+		warn("[PrecisionHub UI] core function missing: " .. tostring(name))
 	end
 end
 
@@ -97,16 +113,10 @@ end
 local function text(parent, str, o)
 	o = o or {}
 	return create("TextLabel", {
-		BackgroundTransparency = 1,
-		Text = str or "",
-		Font = o.font or Enum.Font.Gotham,
-		TextSize = o.size or TEXT_SIZE,
-		TextColor3 = o.color or Theme.Text,
-		TextXAlignment = o.align or Enum.TextXAlignment.Left,
-		TextTruncate = Enum.TextTruncate.AtEnd,
-		Position = o.pos or UDim2.fromOffset(10, 0),
-		Size = o.sz or UDim2.new(1, -20, 1, 0),
-		Parent = parent,
+		BackgroundTransparency = 1, Text = str or "", Font = o.font or Enum.Font.Gotham,
+		TextSize = o.size or TEXT_SIZE, TextColor3 = o.color or Theme.Text,
+		TextXAlignment = o.align or Enum.TextXAlignment.Left, TextTruncate = Enum.TextTruncate.AtEnd,
+		Position = o.pos or UDim2.fromOffset(10, 0), Size = o.sz or UDim2.new(1, -20, 1, 0), Parent = parent,
 	})
 end
 
@@ -117,9 +127,9 @@ local function isMove(input)
 	return input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch
 end
 
--- ============ ROOT GUI ============
+-- ============ ROOT ============
 local function pickParent()
-	local okH, hui = pcall(function() return gethui and gethui() end)
+	local okH, hui = pcall(function() return genv.gethui and genv.gethui() end)
 	if okH and hui then return hui end
 	local okC, core = pcall(function() return game:GetService("CoreGui") end)
 	if okC and core then
@@ -137,7 +147,7 @@ local gui = create("ScreenGui", {
 	Name = "PrecisionHubUI", ResetOnSpawn = false, IgnoreGuiInset = true,
 	ZIndexBehavior = Enum.ZIndexBehavior.Sibling, DisplayOrder = 1000,
 })
-pcall(function() if syn and syn.protect_gui then syn.protect_gui(gui) end end)
+pcall(function() if genv.syn and genv.syn.protect_gui then genv.syn.protect_gui(gui) end end)
 gui.Parent = pickParent()
 
 local main = create("Frame", {
@@ -149,21 +159,19 @@ local main = create("Frame", {
 local topbar = create("Frame", {
 	Size = UDim2.new(1, 0, 0, TOP_H), BackgroundColor3 = Theme.Panel, BorderSizePixel = 0, Parent = main,
 })
-create("Frame", { -- accent dot
+create("Frame", {
 	Size = UDim2.fromOffset(8, 8), Position = UDim2.fromOffset(12, 13), BackgroundColor3 = Theme.Accent,
 	BorderSizePixel = 0, Parent = topbar,
 }, { corner(4) })
 text(topbar, "Precision Hub  ·  Prison Life", { pos = UDim2.fromOffset(28, 0), sz = UDim2.new(1, -80, 1, 0), font = Enum.Font.GothamBold })
 local hideBtn = create("TextButton", {
 	Size = UDim2.fromOffset(28, 22), Position = UDim2.new(1, -36, 0.5, -11), BackgroundColor3 = Theme.Item,
-	AutoButtonColor = false, Text = "–", Font = Enum.Font.GothamBold, TextSize = 16, TextColor3 = Theme.Text,
-	Parent = topbar,
+	AutoButtonColor = false, Text = "–", Font = Enum.Font.GothamBold, TextSize = 16, TextColor3 = Theme.Text, Parent = topbar,
 }, { corner(6) })
 
 local sidebar = create("ScrollingFrame", {
 	Size = UDim2.new(0, SIDE_W, 1, -TOP_H), Position = UDim2.fromOffset(0, TOP_H), BackgroundColor3 = Theme.Panel,
-	BorderSizePixel = 0, ScrollBarThickness = 0, CanvasSize = UDim2.new(), AutomaticCanvasSize = Enum.AutomaticSize.Y,
-	Parent = main,
+	BorderSizePixel = 0, ScrollBarThickness = 0, CanvasSize = UDim2.new(), AutomaticCanvasSize = Enum.AutomaticSize.Y, Parent = main,
 }, { vlist(4), pad(6) })
 
 local content = create("Frame", {
@@ -213,10 +221,18 @@ local notifHolder = create("Frame", {
 
 function Hub:Notify(o)
 	o = o or {}
-	local card = create("CanvasGroup", {
-		Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, BackgroundColor3 = Theme.Panel,
-		BorderSizePixel = 0, GroupTransparency = 1, Parent = notifHolder,
-	}, { corner(10), stroke(Theme.Accent), pad(10), vlist(2) })
+	local card
+	if CANVAS then
+		card = create("CanvasGroup", {
+			Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, BackgroundColor3 = Theme.Panel,
+			BorderSizePixel = 0, GroupTransparency = 1, Parent = notifHolder,
+		}, { corner(10), stroke(Theme.Accent), pad(10), vlist(2) })
+	else
+		card = create("Frame", {
+			Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, BackgroundColor3 = Theme.Panel,
+			BorderSizePixel = 0, BackgroundTransparency = 1, Parent = notifHolder,
+		}, { corner(10), stroke(Theme.Accent), pad(10), vlist(2) })
+	end
 	create("TextLabel", {
 		Size = UDim2.new(1, 0, 0, 16), BackgroundTransparency = 1, Text = tostring(o.Title or "Notice"),
 		Font = Enum.Font.GothamBold, TextSize = 13, TextColor3 = Theme.Accent, TextXAlignment = Enum.TextXAlignment.Left,
@@ -227,20 +243,28 @@ function Hub:Notify(o)
 		Text = tostring(o.Description or ""), Font = Enum.Font.Gotham, TextSize = 12, TextColor3 = Theme.Text,
 		TextXAlignment = Enum.TextXAlignment.Left, TextWrapped = true, LayoutOrder = 2, Parent = card,
 	})
-	tween(card, 0.2, { GroupTransparency = 0 })
-	task.delay(tonumber(o.Time) or 3, function()
+	if CANVAS then
+		tween(card, 0.2, { GroupTransparency = 0 })
+	else
+		tween(card, 0.2, { BackgroundTransparency = 0 })
+	end
+	safeTaskDelay(tonumber(o.Time) or 3, function()
 		if card.Parent then
-			tween(card, 0.25, { GroupTransparency = 1 })
-			task.wait(0.3)
+			if CANVAS then
+				tween(card, 0.25, { GroupTransparency = 1 })
+			else
+				tween(card, 0.25, { BackgroundTransparency = 1 })
+			end
+			safeTaskWait(0.3)
 			card:Destroy()
 		end
 	end)
 end
 
--- shims the core script already calls
+-- shims
 local feedbackCtl
-getgenv().Library = { Notify = function(_, o) Hub:Notify(o) end }
-getgenv().Options = { FeedbackText = { SetValue = function(_, v) if feedbackCtl then feedbackCtl:Set(v, true) end end } }
+genv.Library = { Notify = function(_, o) Hub:Notify(o) end }
+genv.Options = { FeedbackText = { SetValue = function(_, v) if feedbackCtl then feedbackCtl:Set(v, true) end end } }
 
 -- ============ TABS / SECTIONS ============
 local Tab, Section = {}, {}
@@ -260,8 +284,7 @@ end
 function Hub:Tab(name)
 	local btn = create("TextButton", {
 		Size = UDim2.new(1, 0, 0, 30), BackgroundColor3 = Theme.Panel, AutoButtonColor = false, Text = name,
-		Font = Enum.Font.GothamMedium, TextSize = TEXT_SIZE, TextColor3 = Theme.Sub, LayoutOrder = #tabs + 1,
-		Parent = sidebar,
+		Font = Enum.Font.GothamMedium, TextSize = TEXT_SIZE, TextColor3 = Theme.Sub, LayoutOrder = #tabs + 1, Parent = sidebar,
 	}, { corner(8) })
 	local scroll = create("ScrollingFrame", {
 		Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1, BorderSizePixel = 0, ScrollBarThickness = 3,
@@ -291,8 +314,7 @@ end
 local function newRow(sec, h, clickable)
 	sec.n += 1
 	local row = create(clickable and "TextButton" or "Frame", {
-		Size = UDim2.new(1, 0, 0, h), BackgroundColor3 = Theme.Item, BorderSizePixel = 0, LayoutOrder = sec.n,
-		Parent = sec.card,
+		Size = UDim2.new(1, 0, 0, h), BackgroundColor3 = Theme.Item, BorderSizePixel = 0, LayoutOrder = sec.n, Parent = sec.card,
 	}, { corner(8) })
 	if clickable then
 		row.AutoButtonColor = false
@@ -403,7 +425,7 @@ function Section:Slider(o)
 	return ctl
 end
 
--- ---- Dropdown (single or multi) ----
+-- ---- Dropdown ----
 function Section:Dropdown(o)
 	local multi = o.multi == true
 	self.n += 1
@@ -459,7 +481,7 @@ function Section:Dropdown(o)
 			buttons[name] = b
 			b.Activated:Connect(function()
 				if multi then
-					local sel = table.clone(ctl.value)
+					local sel = safeTableClone(ctl.value)
 					local idx = table.find(sel, name)
 					if idx then table.remove(sel, idx) else table.insert(sel, name) end
 					ctl:Set(sel)
@@ -482,7 +504,7 @@ function Section:Dropdown(o)
 			self.value = v
 		end
 		refreshVisual()
-		if not silent then safe(o.callback, multi and table.clone(self.value) or self.value) end
+		if not silent then safe(o.callback, multi and safeTableClone(self.value) or self.value) end
 	end
 	function ctl:Get() return self.value end
 	function ctl:SetValues(newValues)
@@ -505,7 +527,7 @@ function Section:Dropdown(o)
 	return ctl
 end
 
--- ---- Color (palette + hex) ----
+-- ---- Color ----
 local PALETTE = {
 	"FFFFFF", "FF96E6", "FF4D6D", "FF9F1C", "FFE45E", "7CFF6B",
 	"2EC4B6", "4CC9F0", "4361EE", "9B5DE5", "B8B8C8", "000000",
@@ -530,8 +552,7 @@ function Section:Color(o)
 		LayoutOrder = 2, Parent = wrap,
 	}, { vlist(6), pad(8) })
 	local grid = create("Frame", {
-		Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, BackgroundTransparency = 1, LayoutOrder = 1,
-		Parent = panel,
+		Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, BackgroundTransparency = 1, LayoutOrder = 1, Parent = panel,
 	}, { create("UIGridLayout", {
 		CellSize = UDim2.fromOffset(26, 26), CellPadding = UDim2.fromOffset(6, 6), SortOrder = Enum.SortOrder.LayoutOrder,
 	}) })
@@ -543,6 +564,10 @@ function Section:Color(o)
 
 	local ctl = { kind = "color", value = o.default or Theme.Accent }
 	function ctl:Set(v, silent)
+		if typeof(v) == "string" then
+			local ok, c = pcall(Color3.fromHex, v)
+			if ok then v = c end
+		end
 		if typeof(v) ~= "Color3" then return end
 		self.value = v
 		swatch.BackgroundColor3 = v
@@ -578,8 +603,7 @@ function Section:Keybind(o)
 	text(row, o.text, { sz = UDim2.new(1, -110, 1, 0) })
 	local btn = create("TextButton", {
 		Size = UDim2.fromOffset(90, 22), Position = UDim2.new(1, -100, 0.5, -11), BackgroundColor3 = Theme.Card,
-		AutoButtonColor = false, Text = "None", Font = Enum.Font.GothamMedium, TextSize = 12, TextColor3 = Theme.Accent,
-		Parent = row,
+		AutoButtonColor = false, Text = "None", Font = Enum.Font.GothamMedium, TextSize = 12, TextColor3 = Theme.Accent, Parent = row,
 	}, { corner(6) })
 	local listening = false
 	local ctl = { kind = "key", value = nil }
@@ -615,7 +639,7 @@ function Section:Button(o)
 	end)
 end
 
--- ---- Text input ----
+-- ---- Input ----
 function Section:Input(o)
 	local row = newRow(self, 34)
 	text(row, o.text, { sz = UDim2.new(0.4, -10, 1, 0) })
@@ -640,7 +664,7 @@ function Section:Input(o)
 	return ctl
 end
 
--- ============ CONFIG (writefile) ============
+-- ============ CONFIG ============
 local FOLDER = "PrecisionHub"
 local function canFS()
 	return type(writefile) == "function" and type(readfile) == "function" and type(isfile) == "function"
@@ -705,7 +729,7 @@ function Hub:LoadConfig(name, quiet)
 	return true
 end
 
--- ============ HELPERS FOR THE PAGES ============
+-- ============ LISTS ============
 local function playerNames()
 	local t = {}
 	for _, p in ipairs(Players:GetPlayers()) do
@@ -745,7 +769,6 @@ local function coreFn(name) return function(v) G(name, v) end end
 -- ============ PAGE: AIM ============
 do
 	local tab = Hub:Tab("Aim")
-
 	local sec = tab:Section("Silent Aim")
 	sec:Toggle({ text = "Silent Aim", default = S.Enabled, callback = setS("Enabled"), sync = function() return S.Enabled end })
 	sec:Toggle({ text = "Auto Shoot", default = S.Autoshoot, callback = setS("Autoshoot") })
@@ -793,7 +816,6 @@ end
 -- ============ PAGE: VISUALS ============
 do
 	local tab = Hub:Tab("Visuals")
-
 	local esp = tab:Section("ESP")
 	esp:Toggle({
 		text = "ESP", default = S.ESPEnabled,
@@ -834,7 +856,6 @@ end
 -- ============ PAGE: WEAPONS ============
 do
 	local tab = Hub:Tab("Weapons")
-
 	local gm = tab:Section("Gun Mod")
 	gm:Toggle({ text = "Gun Mod", default = S.GunModEnabled, callback = coreFn("SetGunModEnabled") })
 	gm:Toggle({ text = "Auto Fire", default = S.AutoFire, callback = coreFn("SetGunModAutoFire") })
@@ -893,7 +914,7 @@ end
 do
 	local tab = Hub:Tab("Vehicle")
 	local function carList()
-		local f = getgenv().RefreshCarList
+		local f = genv.RefreshCarList
 		if type(f) == "function" then
 			local ok, list = pcall(f)
 			if ok and type(list) == "table" then return list end
@@ -920,7 +941,7 @@ do
 	sp:Slider({ text = "Max Speed", min = 20, max = 300, step = 1, default = S.VehicleMaxSpeed or 110, callback = setS("VehicleMaxSpeed") })
 end
 
--- ============ PAGE: AUDIO & LOGS ============
+-- ============ PAGE: AUDIO ============
 do
 	local tab = Hub:Tab("Audio")
 	local pack = tab:Section("Weapon Sounds")
@@ -976,15 +997,17 @@ do
 	fb:Button({ text = "Send Feedback", callback = function() G("SendFeedback", feedbackCtl:Get()) end })
 
 	connect(UIS.InputBegan, function(input, gpe)
-		if gpe or UIS:GetFocusedTextBox() then return end
+		if gpe then return end
+		local okFocus, focused = pcall(function() return UIS:GetFocusedTextBox() end)
+		if okFocus and focused then return end
 		if menuKey and input.KeyCode == menuKey then Hub:Toggle() end
 	end)
 end
 
 -- ============ LIFECYCLE ============
-task.spawn(function() -- keep switches in step with keybind-driven core state
+safeTaskSpawn(function()
 	while Hub.alive do
-		task.wait(0.25)
+		safeTaskWait(0.25)
 		for _, e in ipairs(syncList) do
 			local ok, v = pcall(e.fn)
 			if ok and (v == true) ~= e.ctl.value then e.ctl:Set(v == true, true) end
@@ -996,11 +1019,11 @@ function Hub:Unload()
 	self.alive = false
 	for _, c in ipairs(connections) do pcall(function() c:Disconnect() end) end
 	table.clear(connections)
-	gui:Destroy()
-	if getgenv().PrecisionHubUI == self then getgenv().PrecisionHubUI = nil end
+	pcall(function() gui:Destroy() end)
+	if genv.PrecisionHubUI == self then genv.PrecisionHubUI = nil end
 end
 
-getgenv().PrecisionHubUI = Hub
+genv.PrecisionHubUI = Hub
 
 if canFS() and isfile(FOLDER .. "/_autoload.txt") then
 	local okA, auto = pcall(readfile, FOLDER .. "/_autoload.txt")
