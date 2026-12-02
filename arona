@@ -1,5 +1,4 @@
--- Precision Hub v2 | Prison Life
--- Single-file, no external UI dependencies.
+-- Precision Hub v2 | Prison Life (Fixed UI Tabs + Mobile Scale)
 
 local Players = game:GetService("Players")
 local RunService = game:GetService("RunService")
@@ -7,7 +6,6 @@ local UserInputService = game:GetService("UserInputService")
 local Lighting = game:GetService("Lighting")
 local HttpService = game:GetService("HttpService")
 local TweenService = game:GetService("TweenService")
-local CoreGui = game:GetService("CoreGui")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 
 local player = Players.LocalPlayer
@@ -70,6 +68,21 @@ main.Parent = gui
 Instance.new("UICorner", main).CornerRadius = UDim.new(0, 10)
 Instance.new("UIStroke", main).Color = Theme.Stroke
 
+-- Mobile Scaling
+local scale = Instance.new("UIScale", main)
+local function updateScale()
+    local vp = camera.ViewportSize
+    if vp.X < 800 then
+        scale.Scale = 0.65
+    elseif vp.X < 1000 then
+        scale.Scale = 0.8
+    else
+        scale.Scale = 1
+    end
+end
+updateScale()
+camera:GetPropertyChangedSignal("ViewportSize"):Connect(updateScale)
+
 local topbar = Instance.new("Frame")
 topbar.Size = UDim2.new(1, 0, 0, 36)
 topbar.BackgroundColor3 = Theme.Panel
@@ -92,14 +105,10 @@ sideBar.Position = UDim2.new(0, 0, 0, 36)
 sideBar.BackgroundColor3 = Theme.Panel
 sideBar.BorderSizePixel = 0
 sideBar.ScrollBarThickness = 0
+sideBar.CanvasSize = UDim2.new()
+sideBar.AutomaticCanvasSize = Enum.AutomaticSize.Y
 sideBar.Parent = main
 Instance.new("UICorner", sideBar).CornerRadius = UDim.new(0, 10)
-
-local content = Instance.new("Frame")
-content.Size = UDim2.new(1, -130, 1, -36)
-content.Position = UDim2.new(0, 130, 0, 36)
-content.BackgroundTransparency = 1
-content.Parent = main
 
 local sideLayout = Instance.new("UIListLayout")
 sideLayout.Padding = UDim.new(0, 4)
@@ -109,6 +118,12 @@ Instance.new("UIPadding", sideBar).PaddingTop = UDim.new(0, 6)
 Instance.new("UIPadding", sideBar).PaddingLeft = UDim.new(0, 6)
 Instance.new("UIPadding", sideBar).PaddingRight = UDim.new(0, 6)
 
+local content = Instance.new("Frame")
+content.Size = UDim2.new(1, -130, 1, -36)
+content.Position = UDim2.new(0, 130, 0, 36)
+content.BackgroundTransparency = 1
+content.Parent = main
+
 -- UI Helper Functions
 local function create(class, props, parent)
     local inst = Instance.new(class)
@@ -117,9 +132,20 @@ local function create(class, props, parent)
     return inst
 end
 
+local function selectTab(tabObj)
+    for _, t in ipairs(Hub.Tabs) do
+        t.btn.BackgroundColor3 = Theme.Panel
+        t.btn.TextColor3 = Theme.Sub
+        t.scroll.Visible = false
+    end
+    tabObj.btn.BackgroundColor3 = Theme.Item
+    tabObj.btn.TextColor3 = Theme.Accent
+    tabObj.scroll.Visible = true
+    Hub.ActiveTab = tabObj.btn.Text
+end
+
 local function makeTab(name)
     local btn = create("TextButton", { Size = UDim2.new(1, 0, 0, 30), BackgroundColor3 = Theme.Panel, Text = name, Font = Enum.Font.GothamMedium, TextColor3 = Theme.Sub, TextSize = 12, AutoButtonColor = false, Parent = sideBar }, nil)
-    btn:SetAttribute("TabName", name)
     Instance.new("UICorner", btn).CornerRadius = UDim.new(0, 6)
     
     local scroll = create("ScrollingFrame", { Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1, ScrollBarThickness = 2, ScrollBarImageColor3 = Theme.Accent, CanvasSize = UDim2.new(), AutomaticCanvasSize = Enum.AutomaticSize.Y, Visible = false, Parent = content }, nil)
@@ -129,21 +155,16 @@ local function makeTab(name)
     Instance.new("UIPadding", scroll).PaddingLeft = UDim.new(0, 8)
     Instance.new("UIPadding", scroll).PaddingRight = UDim.new(0, 8)
     Instance.new("UIPadding", scroll).PaddingTop = UDim.new(0, 8)
+    Instance.new("UIPadding", scroll).PaddingBottom = UDim.new(0, 8)
 
+    local tabObj = { btn = btn, scroll = scroll }
+    
     btn.Activated:Connect(function()
-        for _, t in ipairs(Hub.Tabs) do
-            t.btn.BackgroundColor3 = Theme.Panel
-            t.btn.TextColor3 = Theme.Sub
-            t.scroll.Visible = false
-        end
-        btn.BackgroundColor3 = Theme.Item
-        btn.TextColor3 = Theme.Accent
-        scroll.Visible = true
-        Hub.ActiveTab = name
+        selectTab(tabObj)
     end)
 
-    table.insert(Hub.Tabs, { btn = btn, scroll = scroll })
-    if #Hub.Tabs == 1 then btn:Activate() end
+    table.insert(Hub.Tabs, tabObj)
+    if #Hub.Tabs == 1 then selectTab(tabObj) end
     return scroll
 end
 
@@ -242,6 +263,7 @@ makeSlider(tabVisuals, "Hitbox Size", 1, 20, Settings.HitboxSize, function(v) Se
 makeToggle(tabPlayer, "Noclip", Settings.NoclipEnabled, function(v)
     Settings.NoclipEnabled = v
     if v then
+        if Hub.NoclipConn then Hub.NoclipConn:Disconnect() end
         Hub.NoclipConn = RunService.Stepped:Connect(function()
             if player.Character then
                 for _, p in ipairs(player.Character:GetDescendants()) do
@@ -359,7 +381,6 @@ mt.__namecall = newcclosure(function(self, ...)
     
     if method == "Raycast" and self == workspace and Settings.Enabled and currentTarget then
         local origin, direction = args[1], args[2]
-        -- Check if this is the local player shooting
         if typeof(origin) == "Vector3" and (origin - camera.CFrame.Position).Magnitude < 5 then
             local chance = math.random(1, 100)
             if chance <= Settings.HitChance then
@@ -430,7 +451,7 @@ local modifiedHitboxes = {}
 
 RunService.Heartbeat:Connect(function()
     if not Settings.HitboxExpanderEnabled then
-        for hrp, origSize in pairs(modifiedHitboxes) do
+        for hrp, _ in pairs(modifiedHitboxes) do
             if hrp and hrp.Parent then
                 hrp.Size = Vector3.new(2, 2, 1)
             end
@@ -469,7 +490,6 @@ RunService.Heartbeat:Connect(function()
     if tool and tool:GetAttribute("ToolType") == "Gun" then
         local remote = ReplicatedStorage:FindFirstChild("GunRemotes") and ReplicatedStorage.GunRemotes:FindFirstChild("ShootEvent")
         if remote then
-            -- Auto shoot logic (simplified for safety)
             local origin = camera.CFrame.Position
             local aim = currentTarget.Position
             pcall(function() remote:FireServer({{origin, aim, currentTarget}}) end)
